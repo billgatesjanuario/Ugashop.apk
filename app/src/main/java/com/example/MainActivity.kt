@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import com.example.ui.UgashopApp
 import com.example.ui.theme.UgashopTheme
 import com.example.util.LocationDealNotifier
+import com.google.firebase.FirebaseApp
 
 class MainActivity : ComponentActivity() {
 
@@ -19,6 +20,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (FirebaseApp.getApps(this).isEmpty()) {
+            runCatching { FirebaseApp.initializeApp(this) }
+        }
         notificationProductId = intent?.getStringExtra(LocationDealNotifier.EXTRA_PRODUCT_ID)
 
         enableEdgeToEdge(

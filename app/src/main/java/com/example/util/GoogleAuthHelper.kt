@@ -15,6 +15,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -58,6 +59,13 @@ object GoogleAuthHelper {
         return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
+    private fun ensureFirebaseReady(context: Context): Boolean {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            runCatching { FirebaseApp.initializeApp(context) }
+        }
+        return FirebaseApp.getApps(context).isNotEmpty()
+    }
+
     fun attemptAutoSignIn(
         context: Context,
         credentialManager: CredentialManager,
@@ -65,7 +73,11 @@ object GoogleAuthHelper {
         onAuthSuccess: (FirebaseUser?) -> Unit,
         onUnauthenticated: () -> Unit,
     ) {
-        val current = Firebase.auth.currentUser
+        if (!ensureFirebaseReady(context)) {
+            onUnauthenticated()
+            return
+        }
+        val current = runCatching { Firebase.auth.currentUser }.getOrNull()
         if (current != null) {
             onAuthSuccess(current)
             return
@@ -79,17 +91,16 @@ object GoogleAuthHelper {
             return
         }
 
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(true)
-            .setServerClientId(clientId)
-            .setAutoSelectEnabled(true)
-            .build()
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(googleIdOption)
-            .build()
-
         scope.launch {
             try {
+                val googleIdOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(true)
+                    .setServerClientId(clientId)
+                    .setAutoSelectEnabled(true)
+                    .build()
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(googleIdOption)
+                    .build()
                 val cred = credentialManager.getCredential(activity, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
@@ -102,7 +113,7 @@ object GoogleAuthHelper {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 onUnauthenticated()
             }
         }
@@ -116,6 +127,10 @@ object GoogleAuthHelper {
         onAuthError: (String) -> Unit,
         onAuthCancelled: () -> Unit = {},
     ) {
+        if (!ensureFirebaseReady(context)) {
+            onAuthError("Cloud sign-in is not configured in this build. Use Continue as Guest.")
+            return
+        }
         val activity = context.findActivity() ?: run {
             onAuthError("Unable to launch Google Sign-In without an Activity context.")
             return
@@ -166,7 +181,7 @@ object GoogleAuthHelper {
                 } catch (e: Exception) {
                     Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}")
                 } finally {
-                    Firebase.auth.signOut()
+                    runCatching { Firebase.auth.signOut() }
                     onSignOutComplete()
                 }
             }

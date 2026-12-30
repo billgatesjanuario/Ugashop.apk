@@ -77,10 +77,12 @@ import com.example.util.NetworkConnectivityMonitor
 import com.example.util.authStateFlow
 import com.example.viewmodel.UgashopViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 object UgashopRoutes {
@@ -108,8 +110,22 @@ fun UgashopApp(
     val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    val authFlow = remember { Firebase.auth.authStateFlow() }
-    val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+    val isFirebaseReady = remember(context) {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            runCatching { FirebaseApp.initializeApp(context) }
+        }
+        FirebaseApp.getApps(context).isNotEmpty()
+    }
+    val authFlow = remember(isFirebaseReady) {
+        if (isFirebaseReady) {
+            runCatching { Firebase.auth.authStateFlow() }.getOrElse { flowOf(null) }
+        } else {
+            flowOf(null)
+        }
+    }
+    val currentUser by authFlow.collectAsStateWithLifecycle(
+        initialValue = if (isFirebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null,
+    )
 
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var isGuestSession by rememberSaveable { mutableStateOf(false) }
@@ -244,8 +260,10 @@ private fun UgashopMarketplaceSession(
         key = sessionKey,
         factory = viewModelFactory {
             initializer {
-                val firestoreRepo = if (currentUser != null) {
-                    FirestoreRepository(FirebaseFirestore.getInstance(databaseId))
+                val firestoreRepo = if (currentUser != null && FirebaseApp.getApps(appContext).isNotEmpty()) {
+                    runCatching {
+                        FirestoreRepository(FirebaseFirestore.getInstance(databaseId))
+                    }.getOrNull()
                 } else {
                     null
                 }

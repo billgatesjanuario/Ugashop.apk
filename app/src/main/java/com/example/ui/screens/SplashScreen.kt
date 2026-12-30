@@ -271,7 +271,7 @@ fun SplashScreen(
                             Color.Transparent,
                         ),
                         center = Offset(size.width / 2f, size.height / 2f),
-                        radius = w / 2f,
+                        radius = (w / 2f).coerceAtLeast(1f),
                     ),
                     topLeft = Offset((size.width - w) / 2f, (size.height - h) / 2f),
                     size = Size(w, h),
@@ -330,7 +330,7 @@ fun SplashScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(barProgress)
+                        .fillMaxWidth(barProgress.coerceIn(0f, 1f))
                         .height(4.dp)
                         .clip(RoundedCornerShape(50))
                         .background(UgashopOrange),
