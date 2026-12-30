@@ -50,18 +50,74 @@ object UgandaMockData {
         LocationArea("Kira", "Kira Trading Centre", "Wakiso", latitude = 0.3960, longitude = 32.6410),
         LocationArea("Kansanga/Ggaba", "Ggaba Road & Kansanga", "Kampala", latitude = 0.2810, longitude = 32.6070),
         LocationArea("Entebbe Road", "Zana, Kajjansi & Seguku", "Wakiso", latitude = 0.2360, longitude = 32.5480),
+        LocationArea("Entebbe", "Entebbe Town & Victoria Mall", "Entebbe", latitude = 0.0512, longitude = 32.4637),
         LocationArea("Wakiso", "Wakiso Town & Nansana", "Wakiso", latitude = 0.3980, longitude = 32.4780),
+        LocationArea("Nansana", "Nansana Hoima Road", "Wakiso", latitude = 0.3639, longitude = 32.5286),
+        LocationArea("Bweyogerere", "Bweyogerere & Kirinya", "Wakiso", latitude = 0.3536, longitude = 32.6626),
+        LocationArea("Kireka", "Kireka Jinja Road", "Wakiso", latitude = 0.3474, longitude = 32.6486),
+        LocationArea("Kololo", "Kololo & Acacia Avenue", "Kampala", latitude = 0.3304, longitude = 32.5936),
+        LocationArea("Nakasero", "Nakasero Market & City Centre", "Kampala", latitude = 0.3168, longitude = 32.5825),
+        LocationArea("Bugolobi", "Bugolobi & Village Mall", "Kampala", latitude = 0.3160, longitude = 32.6186),
+        LocationArea("Makindye", "Makindye & Salaama Road", "Kampala", latitude = 0.2827, longitude = 32.5897),
+        LocationArea("Rubaga", "Rubaga & Nateete", "Kampala", latitude = 0.3017, longitude = 32.5515),
+        LocationArea("Munyonyo", "Munyonyo & Buziga", "Kampala", latitude = 0.2435, longitude = 32.6203),
+        LocationArea("Luzira", "Luzira & Port Bell", "Kampala", latitude = 0.2994, longitude = 32.6431),
+        LocationArea("Kamwokya", "Kamwokya & Kisementi", "Kampala", latitude = 0.3396, longitude = 32.5880),
+        LocationArea("Bukoto", "Bukoto & Kabira", "Kampala", latitude = 0.3504, longitude = 32.5973),
+        LocationArea("Kisaasi", "Kisaasi & Bahai Road", "Kampala", latitude = 0.3662, longitude = 32.6001),
+        LocationArea("Kyanja", "Kyanja Ring Road", "Kampala", latitude = 0.3881, longitude = 32.5994),
         LocationArea("Mukono", "Mukono Town Centre", "Mukono", latitude = 0.3533, longitude = 32.7553),
+        LocationArea("Lugazi", "Lugazi Town & Market", "Buikwe", latitude = 0.3753, longitude = 32.9317),
         LocationArea("Jinja", "Main Street & Amber Court", "Jinja", latitude = 0.4244, longitude = 33.2041),
-        LocationArea("Mbarara", "High Street & Makhan Singh", "Mbarara", latitude = -0.6072, longitude = 30.6545),
-        LocationArea("Gulu", "Gulu Main Market", "Gulu", latitude = 2.7724, longitude = 32.2881),
+        LocationArea("Iganga", "Iganga Main Street", "Iganga", latitude = 0.6092, longitude = 33.4686),
         LocationArea("Mbale", "Republic Street & Clock Tower", "Mbale", latitude = 1.0821, longitude = 34.1750),
+        LocationArea("Tororo", "Tororo Town Centre", "Tororo", latitude = 0.6928, longitude = 34.1811),
+        LocationArea("Busia", "Busia Border Market", "Busia", latitude = 0.4608, longitude = 34.0922),
+        LocationArea("Soroti", "Soroti Main Market", "Soroti", latitude = 1.7146, longitude = 33.6111),
+        LocationArea("Mbarara", "High Street & Makhan Singh", "Mbarara", latitude = -0.6072, longitude = 30.6545),
+        LocationArea("Bushenyi", "Bushenyi Town", "Bushenyi", latitude = -0.5439, longitude = 30.1939),
+        LocationArea("Ishaka", "Ishaka Trading Centre", "Bushenyi", latitude = -0.5447, longitude = 30.1381),
+        LocationArea("Kasese", "Kasese Town & Market", "Kasese", latitude = 0.1833, longitude = 30.0833),
+        LocationArea("Fort Portal", "Fort Portal City Centre", "Kabarole", latitude = 0.6710, longitude = 30.2748),
+        LocationArea("Kabale", "Kabale Main Street", "Kabale", latitude = -1.2486, longitude = 29.9899),
+        LocationArea("Rukungiri", "Rukungiri Town Centre", "Rukungiri", latitude = -0.7833, longitude = 29.9333),
+        LocationArea("Ntungamo", "Ntungamo Town", "Ntungamo", latitude = -0.8794, longitude = 30.2642),
+        LocationArea("Masaka", "Masaka Town & Nyendo", "Masaka", latitude = -0.3338, longitude = 31.7341),
+        LocationArea("Mityana", "Mityana Town", "Mityana", latitude = 0.4175, longitude = 32.0228),
+        LocationArea("Mubende", "Mubende Town", "Mubende", latitude = 0.5585, longitude = 31.3949),
+        LocationArea("Hoima", "Hoima City Centre", "Hoima", latitude = 1.4331, longitude = 31.3524),
+        LocationArea("Masindi", "Masindi Town & Market", "Masindi", latitude = 1.6744, longitude = 31.7150),
+        LocationArea("Luweero", "Luweero Town", "Luweero", latitude = 0.8492, longitude = 32.4731),
+        LocationArea("Gulu", "Gulu Main Market", "Gulu", latitude = 2.7724, longitude = 32.2881),
+        LocationArea("Lira", "Lira Main Market & Oyam Rd", "Lira", latitude = 2.2499, longitude = 32.8998),
         LocationArea("Arua", "Arua Hill & Market", "Arua", latitude = 3.0201, longitude = 30.9111),
     )
 
+    fun searchLocations(query: String): List<LocationArea> {
+        val trimmed = query.trim().lowercase()
+        val areaList = locations.drop(1)
+        if (trimmed.isEmpty()) return areaList
+        val startsWith = areaList.filter {
+            it.name.lowercase().startsWith(trimmed) || it.city.lowercase().startsWith(trimmed)
+        }
+        val contains = areaList.filter {
+            it !in startsWith && (
+                it.name.lowercase().contains(trimmed) ||
+                    it.subtitle.lowercase().contains(trimmed) ||
+                    it.city.lowercase().contains(trimmed)
+                )
+        }
+        return startsWith + contains
+    }
+
     fun coordinatesForArea(areaOrCity: String): Pair<Double, Double> {
+        val trimmed = areaOrCity.trim()
         val exact = locations.firstOrNull {
-            it.name.equals(areaOrCity, ignoreCase = true) || it.city.equals(areaOrCity, ignoreCase = true)
+            it.name.equals(trimmed, ignoreCase = true) ||
+                it.city.equals(trimmed, ignoreCase = true)
+        } ?: locations.firstOrNull {
+            it.name.contains(trimmed, ignoreCase = true) ||
+                trimmed.contains(it.name, ignoreCase = true)
         }
         return if (exact != null) exact.latitude to exact.longitude else 0.3136 to 32.5811
     }

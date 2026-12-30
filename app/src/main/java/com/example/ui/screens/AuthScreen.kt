@@ -21,19 +21,28 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,11 +66,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
+import com.example.model.AuthProvider
+import com.example.model.RegisteredAccount
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.LowestPriceBg
 import com.example.ui.theme.LowestPriceGreen
@@ -71,13 +87,18 @@ import com.example.ui.theme.UgashopMuted
 import com.example.ui.theme.UgashopOrange
 import com.example.ui.theme.UgashopPeachSoft
 import com.example.ui.theme.UgashopSurface
+import com.example.ui.theme.UgashopSurfaceVariant
+import com.example.util.FormatUtils
 import com.example.util.GoogleAuthHelper
 import com.google.firebase.auth.FirebaseUser
 
 @Composable
 fun AuthScreen(
     authNotice: String?,
+    savedAccount: RegisteredAccount? = null,
     onAuthSuccess: (FirebaseUser?) -> Unit,
+    onLocalSignUp: (fullName: String, phone: String, password: String) -> Unit = { _, _, _ -> },
+    onLocalSignIn: (phone: String, password: String) -> Unit = { _, _ -> },
     onContinueAsGuest: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -86,6 +107,60 @@ fun AuthScreen(
 
     var isLoading by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
+
+    val hasExistingPhoneAccount = savedAccount != null &&
+        savedAccount.provider == AuthProvider.PHONE &&
+        savedAccount.phone.isNotBlank()
+    var isSignUpMode by rememberSaveable(hasExistingPhoneAccount) {
+        mutableStateOf(!hasExistingPhoneAccount)
+    }
+    var fullNameInput by rememberSaveable { mutableStateOf("") }
+    var phoneInput by rememberSaveable(savedAccount?.phone) {
+        mutableStateOf(if (hasExistingPhoneAccount) savedAccount?.phone.orEmpty() else "")
+    }
+    var passwordInput by rememberSaveable { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+
+    fun submitPhoneAuth() {
+        authError = null
+        val digits = phoneInput.filter { it.isDigit() }
+        val normalizedPhone = FormatUtils.normalizeUgandanPhone(phoneInput).takeLast(9)
+        if (isSignUpMode) {
+            val cleanName = fullNameInput.trim()
+            if (cleanName.length < 2) {
+                authError = "Please enter your full name (at least 2 characters)."
+                return
+            }
+            if (digits.length < 9) {
+                authError = "Please enter a valid Ugandan phone number (e.g. 0772 123 456)."
+                return
+            }
+            if (passwordInput.length < 4) {
+                authError = "Please choose a password with at least 4 characters."
+                return
+            }
+            onLocalSignUp(cleanName, normalizedPhone, passwordInput)
+        } else {
+            if (digits.length < 9) {
+                authError = "Please enter your phone number."
+                return
+            }
+            if (passwordInput.isBlank()) {
+                authError = "Please enter your password."
+                return
+            }
+            if (savedAccount == null || savedAccount.phone.isBlank()) {
+                authError = "No account found on this phone yet. Tap Sign Up to create your Ugashop account."
+                return
+            }
+            val savedDigits = FormatUtils.normalizeUgandanPhone(savedAccount.phone).takeLast(9)
+            if (savedDigits != normalizedPhone || savedAccount.password != passwordInput) {
+                authError = "Incorrect phone number or password. Check your details or tap Sign Up."
+                return
+            }
+            onLocalSignIn(normalizedPhone, passwordInput)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -141,13 +216,13 @@ fun AuthScreen(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .testTag("auth_list"),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 24.dp),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             item {
-                Spacer(modifier = Modifier.height(16.dp))
-                UgashopVectorBagLogo(modifier = Modifier.size(72.dp))
                 Spacer(modifier = Modifier.height(10.dp))
+                UgashopVectorBagLogo(modifier = Modifier.size(64.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = buildAnnotatedString {
                         withStyle(SpanStyle(color = UgashopOrange, fontWeight = FontWeight.ExtraBold)) {
@@ -158,7 +233,7 @@ fun AuthScreen(
                         }
                     },
                     fontFamily = PlusJakartaSans,
-                    fontSize = 30.sp,
+                    fontSize = 28.sp,
                     letterSpacing = (-0.6).sp,
                 )
                 Text(
@@ -166,7 +241,7 @@ fun AuthScreen(
                     style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.sp),
                     color = UgashopMuted,
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "Welcome to Ugashop",
                     style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
@@ -174,12 +249,12 @@ fun AuthScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Sign in with Google to sync liked items across Ugandan towns and unlock nearby arrival deal alerts.",
+                    text = "Sign up or sign in to buy, chat with Ugandan sellers, and unlock nearby deal alerts.",
                     style = MaterialTheme.typography.bodySmall,
                     color = UgashopMuted,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
             if (!authNotice.isNullOrBlank()) {
@@ -221,7 +296,8 @@ fun AuthScreen(
                         border = BorderStroke(1.dp, DangerRed),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 12.dp),
+                            .padding(bottom = 12.dp)
+                            .testTag("auth_error_banner"),
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),
@@ -244,35 +320,203 @@ fun AuthScreen(
                 }
             }
 
-            // Feature highlights card
+            // Phone Sign Up / Sign In Card
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = UgashopPeachSoft,
-                    border = BorderStroke(1.dp, UgashopOrange.copy(alpha = 0.25f)),
+                    color = UgashopSurface,
+                    shadowElevation = 3.dp,
+                    border = BorderStroke(1.dp, UgashopBorder),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AuthFeatureRow(
-                            icon = Icons.Filled.LocationOn,
-                            title = "Travel-Aware Deal Alerts",
-                            subtitle = "Like an item in Rubirizi, arrive in Kampala, and get alerts for the nearest shops selling it.",
+                        // Segmented Sign Up / Sign In Tabs
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = UgashopSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        isSignUpMode = true
+                                        authError = null
+                                    },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (isSignUpMode) UgashopOrange else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("auth_mode_signup"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Sign Up",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = if (isSignUpMode) Color.White else UgashopMuted,
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = {
+                                        isSignUpMode = false
+                                        authError = null
+                                    },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (!isSignUpMode) UgashopOrange else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("auth_mode_signin"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Sign In",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = if (!isSignUpMode) Color.White else UgashopMuted,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isSignUpMode) {
+                            OutlinedTextField(
+                                value = fullNameInput,
+                                onValueChange = { fullNameInput = it },
+                                label = { Text("Full Name") },
+                                placeholder = { Text("e.g. Januario Kato") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Person,
+                                        contentDescription = null,
+                                        tint = UgashopOrange,
+                                    )
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = UgashopOrange,
+                                    unfocusedBorderColor = UgashopBorder,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_name_input"),
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = phoneInput,
+                            onValueChange = { phoneInput = it },
+                            label = { Text("Phone Number") },
+                            placeholder = { Text("e.g. 0772 123 456") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Phone,
+                                    contentDescription = null,
+                                    tint = UgashopOrange,
+                                )
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Phone,
+                                imeAction = ImeAction.Next,
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = UgashopOrange,
+                                unfocusedBorderColor = UgashopBorder,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_phone_input"),
                         )
-                        AuthFeatureRow(
-                            icon = Icons.Filled.NotificationsActive,
-                            title = "Live Cloud Sync & Offline Likes",
-                            subtitle = "Access your liked items even when offline; browse nearby shops whenever online.",
+
+                        OutlinedTextField(
+                            value = passwordInput,
+                            onValueChange = { passwordInput = it },
+                            label = { Text("Password") },
+                            placeholder = { Text(if (isSignUpMode) "At least 4 characters" else "Enter your password") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = UgashopOrange,
+                                )
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = if (showPassword) "Hide password" else "Show password",
+                                        tint = UgashopMuted,
+                                    )
+                                }
+                            },
+                            singleLine = true,
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = UgashopOrange,
+                                unfocusedBorderColor = UgashopBorder,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_password_input"),
                         )
+
+                        Button(
+                            onClick = { submitPhoneAuth() },
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(containerColor = UgashopOrange),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("phone_auth_submit_button"),
+                        ) {
+                            Text(
+                                text = if (isSignUpMode) "Create Ugashop Account" else "Sign In with Phone",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                            )
+                        }
                     }
                 }
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
-            // Primary Google Sign-In Button
+            // Google Sign-In + Guest Options
             item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = UgashopBorder)
+                    Text(
+                        text = "or continue with",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = UgashopMuted,
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = UgashopBorder)
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
                 Surface(
                     onClick = {
                         if (!isLoading) {
@@ -297,12 +541,12 @@ fun AuthScreen(
                         }
                     },
                     shape = RoundedCornerShape(50),
-                    shadowElevation = 6.dp,
+                    shadowElevation = 4.dp,
                     color = UgashopSurface,
                     border = BorderStroke(1.dp, UgashopBorder),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
+                        .height(52.dp)
                         .testTag("google_signin_button"),
                 ) {
                     Box(
@@ -329,10 +573,10 @@ fun AuthScreen(
                                 Surface(
                                     shape = RoundedCornerShape(50),
                                     color = Color.White,
-                                    modifier = Modifier.size(30.dp),
+                                    modifier = Modifier.size(28.dp),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        GoogleGVectorIcon(modifier = Modifier.size(18.dp))
+                                        GoogleGVectorIcon(modifier = Modifier.size(17.dp))
                                     }
                                 }
                                 Spacer(modifier = Modifier.width(10.dp))
@@ -346,23 +590,7 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    HorizontalDivider(modifier = Modifier.weight(1f), color = UgashopBorder)
-                    Text(
-                        text = "or",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = UgashopMuted,
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                    )
-                    HorizontalDivider(modifier = Modifier.weight(1f), color = UgashopBorder)
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 OutlinedButton(
                     onClick = onContinueAsGuest,
@@ -396,6 +624,32 @@ fun AuthScreen(
                             contentDescription = null,
                             tint = UgashopMuted,
                             modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Feature highlights card
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = UgashopPeachSoft,
+                    border = BorderStroke(1.dp, UgashopOrange.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        AuthFeatureRow(
+                            icon = Icons.Filled.LocationOn,
+                            title = "Travel-Aware Deal Alerts",
+                            subtitle = "Like an item in Rubirizi, arrive in Kampala, and get alerts for nearby shops selling it.",
+                        )
+                        AuthFeatureRow(
+                            icon = Icons.Filled.NotificationsActive,
+                            title = "Offline Likes & Instant Search",
+                            subtitle = "Search any town or market across Uganda and save your favorite deals offline.",
                         )
                     }
                 }

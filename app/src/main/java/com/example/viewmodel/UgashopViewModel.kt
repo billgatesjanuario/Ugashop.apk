@@ -94,12 +94,28 @@ class UgashopViewModel(
     private val currentUserDisplayName: String?,
     private val currentUserEmail: String?,
     private val isGuestMode: Boolean,
+    private val localAccount: RegisteredAccount? = null,
     private val localRepository: UgashopRepository,
     private val firestoreRepository: FirestoreRepository?,
     private val connectivityMonitor: NetworkConnectivityMonitor,
     private val resolveLocation: suspend () -> LocationLookupResult,
+    private val searchPlace: suspend (String) -> LocationLookupResult.Success = { query ->
+        val (lat, lng) = UgandaMockData.coordinatesForArea(query)
+        LocationLookupResult.Success(
+            areaName = query,
+            city = query,
+            district = query,
+            street = null,
+            coordinatesLabel = "",
+            latitude = lat,
+            longitude = lng,
+        )
+    },
     private val sendArrivalNotification: suspend (Product, String, String, Double) -> Boolean,
 ) : ViewModel() {
+
+    private val isSignedInSession: Boolean
+        get() = currentUserId != null || localAccount != null
 
     private val searchQuery = MutableStateFlow("")
     private val selectedCategory = MutableStateFlow<String?>(null)
@@ -286,6 +302,11 @@ class UgashopViewModel(
             cloud.cloudProfile != null -> cloud.cloudProfile.toUserProfile()
             currentUserDisplayName != null && local.localProfile.buyerName == "Januario Kato" ->
                 local.localProfile.copy(buyerName = currentUserDisplayName)
+            localAccount != null && localAccount.fullName.isNotBlank() && local.localProfile.buyerName == "Januario Kato" ->
+                local.localProfile.copy(
+                    buyerName = localAccount.fullName,
+                    whatsappNumber = if (localAccount.phone.isNotBlank()) "+256 ${localAccount.phone}" else local.localProfile.whatsappNumber,
+                )
             else -> local.localProfile
         }
 
@@ -418,21 +439,23 @@ class UgashopViewModel(
 
         val userApp = social.apps.firstOrNull { it.isCurrentUser }
 
+        val resolvedAccount = when {
+            currentUserId != null -> RegisteredAccount(
+                fullName = effectiveProfile.buyerName,
+                phone = effectiveProfile.whatsappNumber.filter { it.isDigit() }.takeLast(9),
+                email = currentUserEmail ?: "",
+                provider = AuthProvider.GOOGLE,
+            )
+            localAccount != null -> localAccount
+            else -> null
+        }
+
         val authUi = AuthUiState(
             isSessionActive = true,
             isGuest = isGuestMode,
             firebaseUid = currentUserId,
-            email = currentUserEmail ?: "",
-            registeredAccount = if (currentUserId != null) {
-                RegisteredAccount(
-                    fullName = effectiveProfile.buyerName,
-                    phone = effectiveProfile.whatsappNumber.filter { it.isDigit() }.takeLast(9),
-                    email = currentUserEmail ?: "",
-                    provider = AuthProvider.GOOGLE,
-                )
-            } else {
-                null
-            },
+            email = currentUserEmail ?: resolvedAccount?.email ?: "",
+            registeredAccount = resolvedAccount,
         )
 
         UgashopUiState(
@@ -693,8 +716,8 @@ class UgashopViewModel(
             localRepository.saveUserProfile(
                 profile = updated,
                 authSnapshot = AuthPrefsSnapshot(
-                    registeredAccount = uiState.value.auth.registeredAccount,
-                    isSignedIn = currentUserId != null,
+                    registeredAccount = uiState.value.auth.registeredAccount ?: localAccount,
+                    isSignedIn = isSignedInSession,
                     isGuest = isGuestMode,
                 ),
             )
@@ -710,6 +733,36 @@ class UgashopViewModel(
                     lng = lng,
                 )
             }
+        }
+    }
+
+    fun searchAndSelectLocation(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty() || isLocating.value) return
+        isLocating.value = true
+        locationError.value = null
+        viewModelScope.launch {
+            val result = runCatching { searchPlace(trimmed) }.getOrElse {
+                val (lat, lng) = UgandaMockData.coordinatesForArea(trimmed)
+                LocationLookupResult.Success(
+                    areaName = trimmed,
+                    city = trimmed,
+                    district = trimmed,
+                    street = null,
+                    coordinatesLabel = "",
+                    latitude = lat,
+                    longitude = lng,
+                )
+            }
+            isLocating.value = false
+            selectLocation(
+                areaName = result.areaName,
+                isGps = false,
+                gpsLabel = result.coordinatesLabel.ifBlank { null },
+                gpsLat = result.latitude,
+                gpsLng = result.longitude,
+                gpsCity = result.city,
+            )
         }
     }
 
@@ -841,8 +894,8 @@ class UgashopViewModel(
             localRepository.saveUserProfile(
                 profile = updated,
                 authSnapshot = AuthPrefsSnapshot(
-                    registeredAccount = uiState.value.auth.registeredAccount,
-                    isSignedIn = currentUserId != null,
+                    registeredAccount = uiState.value.auth.registeredAccount ?: localAccount,
+                    isSignedIn = isSignedInSession,
                     isGuest = isGuestMode,
                 ),
             )
@@ -997,8 +1050,8 @@ class UgashopViewModel(
             localRepository.saveUserProfile(
                 profile = updatedProfile,
                 authSnapshot = AuthPrefsSnapshot(
-                    registeredAccount = uiState.value.auth.registeredAccount,
-                    isSignedIn = currentUserId != null,
+                    registeredAccount = uiState.value.auth.registeredAccount ?: localAccount,
+                    isSignedIn = isSignedInSession,
                     isGuest = isGuestMode,
                 ),
             )
@@ -1029,8 +1082,8 @@ class UgashopViewModel(
             localRepository.saveUserProfile(
                 profile = updated,
                 authSnapshot = AuthPrefsSnapshot(
-                    registeredAccount = uiState.value.auth.registeredAccount,
-                    isSignedIn = currentUserId != null,
+                    registeredAccount = uiState.value.auth.registeredAccount ?: localAccount,
+                    isSignedIn = isSignedInSession,
                     isGuest = isGuestMode,
                 ),
             )
@@ -1061,8 +1114,8 @@ class UgashopViewModel(
             localRepository.saveUserProfile(
                 profile = updated,
                 authSnapshot = AuthPrefsSnapshot(
-                    registeredAccount = uiState.value.auth.registeredAccount,
-                    isSignedIn = currentUserId != null,
+                    registeredAccount = uiState.value.auth.registeredAccount ?: localAccount,
+                    isSignedIn = isSignedInSession,
                     isGuest = isGuestMode,
                 ),
             )

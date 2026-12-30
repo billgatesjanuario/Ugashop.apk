@@ -128,7 +128,7 @@ object GoogleAuthHelper {
         onAuthCancelled: () -> Unit = {},
     ) {
         if (!ensureFirebaseReady(context)) {
-            onAuthError("Cloud sign-in is not configured in this build. Use Continue as Guest.")
+            onAuthError("Google Sign-In is unavailable in this build. Use Phone Sign Up / Sign In below or Continue as Guest.")
             return
         }
         val activity = context.findActivity() ?: run {
@@ -136,18 +136,36 @@ object GoogleAuthHelper {
             return
         }
         val clientId = resolveWebClientId(context) ?: run {
-            onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
+            onAuthError("Google Sign-In configuration missing. Use Phone Sign Up / Sign In below.")
             return
         }
 
-        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(signInOption)
-            .build()
-
         scope.launch {
             try {
-                val cred = credentialManager.getCredential(activity, request).credential
+                val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                val primaryRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(signInOption)
+                    .build()
+
+                val cred = try {
+                    credentialManager.getCredential(activity, primaryRequest).credential
+                } catch (e: GetCredentialCancellationException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (primaryEx: Throwable) {
+                    Log.w(AUTH_TAG, "Primary GetSignInWithGoogleOption failed, trying GetGoogleIdOption fallback: ${primaryEx.message}")
+                    val fallbackOption = GetGoogleIdOption.Builder()
+                        .setFilterByAuthorizedAccounts(false)
+                        .setServerClientId(clientId)
+                        .setAutoSelectEnabled(false)
+                        .build()
+                    val fallbackRequest = GetCredentialRequest.Builder()
+                        .addCredentialOption(fallbackOption)
+                        .build()
+                    credentialManager.getCredential(activity, fallbackRequest).credential
+                }
+
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                     val result = Firebase.auth
@@ -162,9 +180,19 @@ object GoogleAuthHelper {
                 onAuthCancelled()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.e(AUTH_TAG, "Google Sign-In failed", e)
-                onAuthError(e.localizedMessage ?: "Google Sign-In failed.")
+                val friendly = when {
+                    e.message?.contains("NoCredential", ignoreCase = true) == true ||
+                        e.javaClass.simpleName.contains("NoCredential", ignoreCase = true) ->
+                        "No Google account found on this phone. Add one in Android Settings or sign up with Phone below."
+                    e.message?.contains("developer error", ignoreCase = true) == true ||
+                        e.message?.contains("10:", ignoreCase = true) == true ||
+                        e.message?.contains("28444", ignoreCase = true) == true ->
+                        "Google Sign-In key mismatch on this device. Please use Phone Sign Up / Sign In below."
+                    else -> e.localizedMessage ?: "Google Sign-In failed. Try Phone Sign Up / Sign In below."
+                }
+                onAuthError(friendly)
             }
         }
     }

@@ -45,11 +45,15 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import com.example.data.AuthPrefsSnapshot
 import com.example.data.UgashopRepository
 import com.example.data.local.UgashopDatabase
 import com.example.data.remote.FirestoreRepository
+import com.example.model.AuthProvider
 import com.example.model.NotificationAlert
+import com.example.model.RegisteredAccount
 import com.example.model.SellerVerificationStatus
+import com.example.model.UserProfile
 import com.example.ui.components.BottomTab
 import com.example.ui.components.LocationDropdownOverlay
 import com.example.ui.components.NotificationsSheet
@@ -129,6 +133,13 @@ fun UgashopApp(
         initialValue = if (isFirebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null,
     )
 
+    val appContext = context.applicationContext
+    val localRepository = remember(appContext) {
+        UgashopRepository(UgashopDatabase.getInstance(appContext).ugashopDao())
+    }
+    val authPrefs by localRepository.authPrefs.collectAsStateWithLifecycle(initialValue = AuthPrefsSnapshot())
+    val storedProfile by localRepository.userProfile.collectAsStateWithLifecycle(initialValue = UserProfile())
+
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var isGuestSession by rememberSaveable { mutableStateOf(false) }
     var authNotice by rememberSaveable { mutableStateOf<String?>(null) }
@@ -159,7 +170,8 @@ fun UgashopApp(
         }
     }
 
-    val isSessionActive = currentUser != null || isGuestSession
+    val isLocalSignedIn = authPrefs.isSignedIn && authPrefs.registeredAccount != null
+    val isSessionActive = currentUser != null || isLocalSignedIn || isGuestSession
 
     Box(
         modifier = Modifier
@@ -179,10 +191,55 @@ fun UgashopApp(
             ) {
                 AuthScreen(
                     authNotice = authNotice,
+                    savedAccount = authPrefs.registeredAccount,
                     onAuthSuccess = { user ->
                         if (user != null) {
                             isGuestSession = false
                             authNotice = null
+                        }
+                    },
+                    onLocalSignUp = { fullName, phone, password ->
+                        val account = RegisteredAccount(
+                            fullName = fullName,
+                            phone = phone,
+                            email = "",
+                            password = password,
+                            provider = AuthProvider.PHONE,
+                        )
+                        isGuestSession = false
+                        authNotice = null
+                        coroutineScope.launch {
+                            localRepository.saveUserProfile(
+                                profile = storedProfile.copy(
+                                    buyerName = fullName,
+                                    whatsappNumber = "+256 $phone",
+                                ),
+                                authSnapshot = AuthPrefsSnapshot(
+                                    registeredAccount = account,
+                                    isSignedIn = true,
+                                    isGuest = false,
+                                ),
+                            )
+                        }
+                    },
+                    onLocalSignIn = { _, _ ->
+                        val existing = authPrefs.registeredAccount
+                        if (existing != null) {
+                            isGuestSession = false
+                            authNotice = null
+                            coroutineScope.launch {
+                                localRepository.saveUserProfile(
+                                    profile = storedProfile.copy(
+                                        buyerName = existing.fullName.ifBlank { storedProfile.buyerName },
+                                        whatsappNumber = if (existing.phone.isNotBlank()) "+256 ${existing.phone}" else storedProfile.whatsappNumber,
+                                    ),
+                                    authSnapshot = AuthPrefsSnapshot(
+                                        registeredAccount = existing,
+                                        isSignedIn = true,
+                                        isGuest = false,
+                                    ),
+                                )
+                            }
                         }
                     },
                     onContinueAsGuest = {
@@ -197,12 +254,15 @@ fun UgashopApp(
                 enter = fadeIn(animationSpec = tween(durationMillis = 450)),
                 exit = fadeOut(animationSpec = tween(durationMillis = 300)),
             ) {
-                val sessionKey = currentUser?.uid ?: "guest"
+                val sessionKey = currentUser?.uid
+                    ?: if (isLocalSignedIn) "phone_${authPrefs.registeredAccount?.phone.orEmpty()}" else "guest"
                 key(sessionKey) {
                     UgashopMarketplaceSession(
                         sessionKey = sessionKey,
                         currentUser = currentUser,
-                        isGuestMode = currentUser == null && isGuestSession,
+                        isGuestMode = currentUser == null && !isLocalSignedIn && isGuestSession,
+                        localAccount = if (currentUser == null && isLocalSignedIn) authPrefs.registeredAccount else null,
+                        localRepository = localRepository,
                         notificationProductId = notificationProductId,
                         onConsumeNotificationProduct = onConsumeNotificationProduct,
                         onPromptSignUp = { notice ->
@@ -212,6 +272,16 @@ fun UgashopApp(
                         onLogout = {
                             isGuestSession = false
                             authNotice = null
+                            coroutineScope.launch {
+                                localRepository.saveUserProfile(
+                                    profile = storedProfile,
+                                    authSnapshot = AuthPrefsSnapshot(
+                                        registeredAccount = authPrefs.registeredAccount,
+                                        isSignedIn = false,
+                                        isGuest = false,
+                                    ),
+                                )
+                            }
                             GoogleAuthHelper.signOut(
                                 credentialManager = credentialManager,
                                 scope = coroutineScope,
@@ -237,6 +307,8 @@ private fun UgashopMarketplaceSession(
     sessionKey: String,
     currentUser: FirebaseUser?,
     isGuestMode: Boolean,
+    localAccount: RegisteredAccount?,
+    localRepository: UgashopRepository,
     notificationProductId: String?,
     onConsumeNotificationProduct: () -> Unit,
     onPromptSignUp: (String) -> Unit,
@@ -246,9 +318,6 @@ private fun UgashopMarketplaceSession(
     val appContext = context.applicationContext
     val databaseId = remember(appContext) {
         appContext.getString(R.string.firestore_database_id)
-    }
-    val localRepository = remember(appContext) {
-        UgashopRepository(UgashopDatabase.getInstance(appContext).ugashopDao())
     }
     val connectivityMonitor = remember(appContext) { NetworkConnectivityMonitor(appContext) }
 
@@ -274,10 +343,12 @@ private fun UgashopMarketplaceSession(
                     currentUserDisplayName = currentUser?.displayName,
                     currentUserEmail = currentUser?.email,
                     isGuestMode = isGuestMode,
+                    localAccount = localAccount,
                     localRepository = localRepository,
                     firestoreRepository = firestoreRepo,
                     connectivityMonitor = connectivityMonitor,
                     resolveLocation = { DeviceLocationHelper.fetchCurrentLocation(appContext) },
+                    searchPlace = { query -> DeviceLocationHelper.searchPlaceByName(appContext, query) },
                     sendArrivalNotification = { product, originCity, arrivedCity, distanceKm ->
                         LocationDealNotifier.showArrivalDealNotification(
                             context = appContext,
@@ -398,7 +469,7 @@ private fun UgashopMarketplaceSession(
 
     fun navigateTopTab(tab: BottomTab) {
         if (tab == BottomTab.SELL && uiState.auth.isGuest) {
-            onPromptSignUp("Sign in with Google to become a seller and post items.")
+            onPromptSignUp("Sign in or create an account to become a seller and post items.")
             return
         }
         val target = when (tab) {
@@ -563,7 +634,7 @@ private fun UgashopMarketplaceSession(
                         },
                         onChatSeller = { item ->
                             if (uiState.auth.isGuest) {
-                                onPromptSignUp("Sign in with Google to chat directly with ${item.shopName}.")
+                                onPromptSignUp("Sign in or create an account to chat directly with ${item.shopName}.")
                             } else {
                                 viewModel.openChatForProduct(item)
                                 navController.navigate(UgashopRoutes.CHAT) {
@@ -573,7 +644,7 @@ private fun UgashopMarketplaceSession(
                         },
                         onBuyNow = { item ->
                             if (uiState.auth.isGuest) {
-                                onPromptSignUp("Sign in with Google to buy items on Ugashop.")
+                                onPromptSignUp("Sign in or create an account to buy items on Ugashop.")
                             } else {
                                 viewModel.addToCart(item.id)
                                 navController.navigate(UgashopRoutes.CART)
@@ -591,7 +662,7 @@ private fun UgashopMarketplaceSession(
                         SellerVerificationGateScreen(
                             status = SellerVerificationStatus.UNVERIFIED,
                             onStartVerification = {
-                                onPromptSignUp("Sign in with Google to become a seller and post items.")
+                                onPromptSignUp("Sign in or create an account to become a seller and post items.")
                             },
                             onGoBack = { navigateTopTab(BottomTab.HOME) },
                         )
@@ -658,7 +729,7 @@ private fun UgashopMarketplaceSession(
                         onClearCart = { viewModel.clearCart() },
                         onCheckout = { method, deliveryFee ->
                             if (uiState.auth.isGuest) {
-                                onPromptSignUp("Sign in with Google to complete your Ugashop order.")
+                                onPromptSignUp("Sign in or create an account to complete your Ugashop order.")
                                 null
                             } else {
                                 viewModel.placeOrder(method, deliveryFee)
@@ -677,14 +748,14 @@ private fun UgashopMarketplaceSession(
                         activeThreadId = uiState.activeChatId,
                         onSelectThread = { threadId ->
                             if (uiState.auth.isGuest && threadId != null) {
-                                onPromptSignUp("Sign in with Google to chat with Ugandan sellers.")
+                                onPromptSignUp("Sign in or create an account to chat with Ugandan sellers.")
                             } else {
                                 viewModel.selectChatThread(threadId)
                             }
                         },
                         onSendMessage = { threadId, text ->
                             if (uiState.auth.isGuest) {
-                                onPromptSignUp("Sign in with Google to send messages to sellers.")
+                                onPromptSignUp("Sign in or create an account to send messages to sellers.")
                             } else {
                                 viewModel.sendChatMessage(threadId, text)
                             }
@@ -703,7 +774,7 @@ private fun UgashopMarketplaceSession(
                         onPostNewClick = { navigateTopTab(BottomTab.SELL) },
                         onBecomeSellerClick = {
                             if (uiState.auth.isGuest) {
-                                onPromptSignUp("Sign in with Google to apply for Seller Verification.")
+                                onPromptSignUp("Sign in or create an account to apply for Seller Verification.")
                             } else {
                                 if (uiState.sellerStatus == SellerVerificationStatus.REJECTED) {
                                     viewModel.resetVerificationForResubmit()
@@ -793,6 +864,7 @@ private fun UgashopMarketplaceSession(
             detectedGpsLabel = uiState.detectedGpsLabel,
             locationError = uiState.locationError,
             onSelectLocation = { area -> viewModel.selectLocation(area) },
+            onSearchLocation = { query -> viewModel.searchAndSelectLocation(query) },
             onUseCurrentLocation = {
                 if (DeviceLocationHelper.hasLocationPermission(context)) {
                     triggerLocationResolve()

@@ -289,4 +289,81 @@ object DeviceLocationHelper {
             }
         }
     }
+
+    @Suppress("DEPRECATION")
+    suspend fun searchPlaceByName(
+        context: Context,
+        query: String,
+    ): LocationLookupResult.Success {
+        val clean = query.trim().replaceFirstChar {
+            if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
+        }
+        val knownMatch = UgandaMockData.searchLocations(clean).firstOrNull()
+        if (knownMatch != null && (
+                knownMatch.name.equals(clean, ignoreCase = true) ||
+                    knownMatch.city.equals(clean, ignoreCase = true)
+                )
+        ) {
+            return LocationLookupResult.Success(
+                areaName = knownMatch.name,
+                city = knownMatch.city,
+                district = knownMatch.city,
+                street = knownMatch.subtitle,
+                coordinatesLabel = formatCoordinates(knownMatch.latitude, knownMatch.longitude),
+                latitude = knownMatch.latitude,
+                longitude = knownMatch.longitude,
+            )
+        }
+
+        val geocoded = if (Geocoder.isPresent()) {
+            val geocoder = Geocoder(context, Locale.getDefault())
+            val searchQuery = if (clean.contains("Uganda", ignoreCase = true)) clean else "$clean, Uganda"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                withTimeoutOrNull(3_000L) {
+                    suspendCancellableCoroutine { cont ->
+                        runCatching {
+                            geocoder.getFromLocationName(searchQuery, 1) { addresses ->
+                                if (cont.isActive) cont.resume(addresses.firstOrNull())
+                            }
+                        }.onFailure {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                }
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        geocoder.getFromLocationName(searchQuery, 1)?.firstOrNull()
+                    }.getOrNull()
+                }
+            }
+        } else {
+            null
+        }
+
+        if (geocoded != null) {
+            val area = geocoded.subLocality ?: geocoded.locality ?: clean
+            val city = geocoded.locality ?: geocoded.subAdminArea ?: geocoded.adminArea ?: clean
+            return LocationLookupResult.Success(
+                areaName = clean,
+                city = city,
+                district = geocoded.subAdminArea ?: city,
+                street = geocoded.thoroughfare ?: area,
+                coordinatesLabel = formatCoordinates(geocoded.latitude, geocoded.longitude),
+                latitude = geocoded.latitude,
+                longitude = geocoded.longitude,
+            )
+        }
+
+        val (fallbackLat, fallbackLng) = UgandaMockData.coordinatesForArea(clean)
+        return LocationLookupResult.Success(
+            areaName = clean,
+            city = knownMatch?.city ?: clean,
+            district = knownMatch?.city ?: clean,
+            street = null,
+            coordinatesLabel = formatCoordinates(fallbackLat, fallbackLng),
+            latitude = fallbackLat,
+            longitude = fallbackLng,
+        )
+    }
 }
