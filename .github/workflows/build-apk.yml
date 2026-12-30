@@ -78,11 +78,13 @@ jobs:
             --ks-key-alias androiddebugkey \
             --ks-pass pass:android \
             --key-pass pass:android \
+            --min-sdk-version 21 \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
             --out Ugashop.apk \
             Ugashop-aligned.apk
+          "$BT_DIR/zipalign" -c -p 4 Ugashop.apk
           "$BT_DIR/apksigner" verify --verbose Ugashop.apk
 
       - name: Upload Ugashop APK Artifact
@@ -93,11 +95,18 @@ jobs:
           retention-days: 30
 
       - name: Publish direct APK download on GitHub Releases
-        uses: softprops/action-gh-release@v2
-        continue-on-error: true
-        with:
-          tag_name: latest-apk
-          name: Ugashop Latest APK
-          body: Download **Ugashop.apk** below to install directly on your Android phone.
-          files: Ugashop.apk
-          make_latest: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk Ugashop.apk --clobber
+            gh release edit latest-apk \
+              --title "Ugashop Latest APK" \
+              --notes "Download **Ugashop.apk** below to install on your Android phone. If an older Ugashop version is already installed, uninstall it first before installing this APK." \
+              --latest
+          else
+            gh release create latest-apk Ugashop.apk \
+              --title "Ugashop Latest APK" \
+              --notes "Download **Ugashop.apk** below to install on your Android phone." \
+              --latest
+          fi

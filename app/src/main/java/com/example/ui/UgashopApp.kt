@@ -82,6 +82,7 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
@@ -118,7 +119,8 @@ fun UgashopApp(
     }
     val authFlow = remember(isFirebaseReady) {
         if (isFirebaseReady) {
-            runCatching { Firebase.auth.authStateFlow() }.getOrElse { flowOf(null) }
+            runCatching { Firebase.auth.authStateFlow().catch { emit(null) } }
+                .getOrElse { flowOf(null) }
         } else {
             flowOf(null)
         }
