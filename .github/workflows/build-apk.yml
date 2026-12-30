@@ -67,8 +67,23 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             -Dorg.gradle.workers.max=2
 
-      - name: Prepare Ugashop.apk
-        run: cp app/build/outputs/apk/debug/app-debug.apk Ugashop.apk
+      - name: Zipalign and sign Ugashop.apk (v1 + v2 + v3)
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT_DIR="$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)"
+          "$BT_DIR/zipalign" -p -f 4 app/build/outputs/apk/debug/app-debug.apk Ugashop-aligned.apk
+          "$BT_DIR/apksigner" sign \
+            --ks debug.keystore \
+            --ks-key-alias androiddebugkey \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out Ugashop.apk \
+            Ugashop-aligned.apk
+          "$BT_DIR/apksigner" verify --verbose Ugashop.apk
 
       - name: Upload Ugashop APK Artifact
         uses: actions/upload-artifact@v4
