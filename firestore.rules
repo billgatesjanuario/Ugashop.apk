@@ -1,0 +1,270 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email_verified == true && request.auth.token.email == 'januariobillgates@gmail.com')
+      );
+    }
+
+    // --- Entity Validation Helpers ---
+    function isValidListing(data) {
+      return data.sellerId is string && data.sellerId.size() >= 1 && data.sellerId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.compareKey is string && data.compareKey.size() >= 1 && data.compareKey.size() <= 80 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 50 &&
+             data.priceUgx is int && data.priceUgx >= 100 && data.priceUgx <= 500000000 &&
+             (!('oldPriceUgx' in data) || (data.oldPriceUgx is int && data.oldPriceUgx >= 0 && data.oldPriceUgx <= 500000000)) &&
+             data.condition in ['New', 'Used'] &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+             data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 80 &&
+             data.verifiedShop is bool &&
+             data.shopSalesCount is int && data.shopSalesCount >= 0 && data.shopSalesCount <= 1000000 &&
+             data.locationArea is string && data.locationArea.size() >= 1 && data.locationArea.size() <= 80 &&
+             data.city is string && data.city.size() >= 1 && data.city.size() <= 60 &&
+             (data.latitude is float || data.latitude is int) && data.latitude >= -90 && data.latitude <= 90 &&
+             (data.longitude is float || data.longitude is int) && data.longitude >= -180 && data.longitude <= 180 &&
+             (data.rating is float || data.rating is int) && data.rating >= 0 && data.rating <= 5 &&
+             data.shopContact is string && data.shopContact.size() >= 1 && data.shopContact.size() <= 30 &&
+             data.imageUrls is list && data.imageUrls.size() <= 5 && (data.imageUrls.size() == 0 || data.imageUrls[0] is string) &&
+             data.freeDelivery is bool &&
+             data.marketStatus in ['ACTIVE', 'ARCHIVED'];
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 80 &&
+             data.whatsappNumber is string && data.whatsappNumber.size() <= 30 &&
+             data.selectedLocation is string && data.selectedLocation.size() >= 1 && data.selectedLocation.size() <= 80 &&
+             data.currentCity is string && data.currentCity.size() >= 1 && data.currentCity.size() <= 60 &&
+             data.notificationsEnabled is bool;
+    }
+
+    function isValidUserLike(data) {
+      return data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.compareKey is string && data.compareKey.size() >= 1 && data.compareKey.size() <= 80 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 50 &&
+             data.priceUgx is int && data.priceUgx >= 0 && data.priceUgx <= 500000000 &&
+             data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 80 &&
+             data.locationArea is string && data.locationArea.size() >= 1 && data.locationArea.size() <= 80 &&
+             data.city is string && data.city.size() >= 1 && data.city.size() <= 60 &&
+             data.imageUrl is string && data.imageUrl.size() <= 500;
+    }
+
+    function isValidUserNotification(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 400 &&
+             data.originCity is string && data.originCity.size() <= 60 &&
+             data.arrivedCity is string && data.arrivedCity.size() >= 1 && data.arrivedCity.size() <= 60 &&
+             data.nearbyArea is string && data.nearbyArea.size() >= 1 && data.nearbyArea.size() <= 80 &&
+             data.matchedProductId is string && data.matchedProductId.size() <= 128 &&
+             data.matchedCategory is string && data.matchedCategory.size() <= 50 &&
+             (data.distanceKm is float || data.distanceKm is int) && data.distanceKm >= 0 && data.distanceKm <= 2000 &&
+             data.imageUrl is string && data.imageUrl.size() <= 500 &&
+             data.read is bool;
+    }
+
+    function isValidUserOrder(data) {
+      return data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 400 &&
+             data.totalUgx is int && data.totalUgx >= 1 && data.totalUgx <= 500000000 &&
+             data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 40 &&
+             data.status is string && data.status.size() >= 1 && data.status.size() <= 80 &&
+             data.deliveryCity is string && data.deliveryCity.size() >= 1 && data.deliveryCity.size() <= 60;
+    }
+
+    // --- Collection Rules ---
+
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    match /listings/{listingId} {
+      allow get: if isSignedIn() && isValidId(listingId) && (
+        existing().marketStatus == 'ACTIVE' ||
+        existing().sellerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().marketStatus == 'ACTIVE' ||
+        existing().sellerId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(listingId) &&
+                       incoming().sellerId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'sellerId', 'title', 'compareKey', 'category', 'priceUgx', 'condition',
+                         'description', 'shopName', 'verifiedShop', 'shopSalesCount', 'locationArea',
+                         'city', 'latitude', 'longitude', 'rating', 'shopContact', 'imageUrls',
+                         'freeDelivery', 'marketStatus', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'sellerId', 'title', 'compareKey', 'category', 'priceUgx', 'oldPriceUgx', 'condition',
+                         'description', 'shopName', 'verifiedShop', 'shopSalesCount', 'locationArea',
+                         'city', 'latitude', 'longitude', 'rating', 'shopContact', 'imageUrls',
+                         'freeDelivery', 'marketStatus', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidListing(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(listingId) &&
+                       isValidListing(incoming()) &&
+                       incoming().sellerId == existing().sellerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (existing().sellerId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'title', 'compareKey', 'category', 'priceUgx', 'oldPriceUgx', 'condition',
+                            'description', 'shopName', 'locationArea', 'city', 'latitude', 'longitude',
+                            'shopContact', 'imageUrls', 'freeDelivery', 'marketStatus', 'updatedAt'
+                          ])) ||
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'verifiedShop', 'marketStatus', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(listingId) && (existing().sellerId == request.auth.uid || isAdmin());
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'shopName', 'whatsappNumber',
+                         'selectedLocation', 'currentCity', 'notificationsEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'shopName', 'whatsappNumber',
+                         'selectedLocation', 'currentCity', 'notificationsEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'shopName', 'whatsappNumber',
+                         'selectedLocation', 'currentCity', 'notificationsEnabled', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /likes/{likeId} {
+        allow get: if isOwner(userId) && isValidId(likeId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(likeId) &&
+                         incoming().keys().hasAll([
+                           'productId', 'title', 'compareKey', 'category', 'priceUgx',
+                           'shopName', 'locationArea', 'city', 'imageUrl', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'productId', 'title', 'compareKey', 'category', 'priceUgx',
+                           'shopName', 'locationArea', 'city', 'imageUrl', 'createdAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidUserLike(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(likeId);
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isOwner(userId) && isValidId(notificationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(notificationId) &&
+                         incoming().keys().hasAll([
+                           'title', 'body', 'originCity', 'arrivedCity', 'nearbyArea',
+                           'matchedProductId', 'matchedCategory', 'distanceKm', 'imageUrl',
+                           'read', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'title', 'body', 'originCity', 'arrivedCity', 'nearbyArea',
+                           'matchedProductId', 'matchedCategory', 'distanceKm', 'imageUrl',
+                           'read', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidUserNotification(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(notificationId) &&
+                         isValidUserNotification(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(notificationId);
+      }
+
+      match /orders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(orderId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(orderId) &&
+                         incoming().keys().hasAll([
+                           'itemsSummary', 'totalUgx', 'paymentMethod', 'status', 'deliveryCity', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'itemsSummary', 'totalUgx', 'paymentMethod', 'status', 'deliveryCity', 'createdAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidUserOrder(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(orderId);
+      }
+    }
+  }
+}

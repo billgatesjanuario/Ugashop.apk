@@ -1,0 +1,143 @@
+{
+  "entities": {
+    "CloudListing": {
+      "title": "CloudListing",
+      "description": "Marketplace product listing sold by a Ugandan shop at a specific town and GPS coordinate.",
+      "type": "object",
+      "properties": {
+        "sellerId": { "type": "string", "description": "Firebase Auth UID of the seller." },
+        "title": { "type": "string", "description": "Product name shown to buyers." },
+        "compareKey": { "type": "string", "description": "Normalized grouping key to match equivalent products across cities." },
+        "category": { "type": "string", "description": "Marketplace category." },
+        "priceUgx": { "type": "integer", "description": "Current price in UGX." },
+        "oldPriceUgx": { "type": "integer", "description": "Optional previous price in UGX." },
+        "condition": { "type": "string", "enum": ["New", "Used"] },
+        "description": { "type": "string", "description": "Item details and condition." },
+        "shopName": { "type": "string", "description": "Seller shop name." },
+        "verifiedShop": { "type": "boolean", "description": "Whether seller is verified." },
+        "shopSalesCount": { "type": "integer", "description": "Completed shop sales count." },
+        "locationArea": { "type": "string", "description": "Neighborhood or market (e.g., Kikuubo, Rubirizi)." },
+        "city": { "type": "string", "description": "Town or city name (e.g., Kampala, Rubirizi)." },
+        "latitude": { "type": "number", "description": "Shop latitude coordinate." },
+        "longitude": { "type": "number", "description": "Shop longitude coordinate." },
+        "rating": { "type": "number", "description": "Seller average rating." },
+        "shopContact": { "type": "string", "description": "Shop WhatsApp/phone contact." },
+        "imageUrls": { "type": "array", "description": "Product image URLs (max 5)." },
+        "freeDelivery": { "type": "boolean", "description": "Whether local delivery is free." },
+        "marketStatus": { "type": "string", "enum": ["ACTIVE", "ARCHIVED"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "sellerId", "title", "compareKey", "category", "priceUgx", "condition",
+        "description", "shopName", "verifiedShop", "shopSalesCount", "locationArea",
+        "city", "latitude", "longitude", "rating", "shopContact", "imageUrls",
+        "freeDelivery", "marketStatus", "createdAt", "updatedAt"
+      ]
+    },
+    "UserProfileDoc": {
+      "title": "UserProfileDoc",
+      "description": "Authenticated user profile and last known town/location state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID." },
+        "displayName": { "type": "string", "description": "User full name." },
+        "shopName": { "type": "string", "description": "Default shop name." },
+        "whatsappNumber": { "type": "string", "description": "Seller WhatsApp number." },
+        "selectedLocation": { "type": "string", "description": "Currently active area/town." },
+        "currentCity": { "type": "string", "description": "Last detected city for travel transition checks." },
+        "notificationsEnabled": { "type": "boolean", "description": "Whether arrival notifications are enabled." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "displayName", "shopName", "whatsappNumber",
+        "selectedLocation", "currentCity", "notificationsEnabled",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "UserLikeDoc": {
+      "title": "UserLikeDoc",
+      "description": "Item liked by the user; synced to Firestore and cached locally for offline access.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string" },
+        "title": { "type": "string" },
+        "compareKey": { "type": "string" },
+        "category": { "type": "string" },
+        "priceUgx": { "type": "integer" },
+        "shopName": { "type": "string" },
+        "locationArea": { "type": "string" },
+        "city": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "productId", "title", "compareKey", "category", "priceUgx",
+        "shopName", "locationArea", "city", "imageUrl", "createdAt"
+      ]
+    },
+    "ArrivalNotificationDoc": {
+      "title": "ArrivalNotificationDoc",
+      "description": "Notification generated when a user arrives in a new town/city near shops selling liked items.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "originCity": { "type": "string" },
+        "arrivedCity": { "type": "string" },
+        "nearbyArea": { "type": "string" },
+        "matchedProductId": { "type": "string" },
+        "matchedCategory": { "type": "string" },
+        "distanceKm": { "type": "number" },
+        "imageUrl": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title", "body", "originCity", "arrivedCity", "nearbyArea",
+        "matchedProductId", "matchedCategory", "distanceKm", "imageUrl",
+        "read", "createdAt", "updatedAt"
+      ]
+    },
+    "UserOrderDoc": {
+      "title": "UserOrderDoc",
+      "description": "Order placed by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "itemsSummary": { "type": "string" },
+        "totalUgx": { "type": "integer" },
+        "paymentMethod": { "type": "string" },
+        "status": { "type": "string" },
+        "deliveryCity": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "itemsSummary", "totalUgx", "paymentMethod", "status", "deliveryCity", "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/listings/{listingId}": {
+      "schema": { "$ref": "#/entities/CloudListing" },
+      "description": "Marketplace listings across Ugandan towns and markets."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfileDoc" },
+      "description": "Private user profile and travel/notification preferences."
+    },
+    "/users/{userId}/likes/{likeId}": {
+      "schema": { "$ref": "#/entities/UserLikeDoc" },
+      "description": "Owner-only liked items persisted for offline access."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/ArrivalNotificationDoc" },
+      "description": "Owner-only arrival alerts for nearby deals matching liked items."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/UserOrderDoc" },
+      "description": "Owner-only checkout order history."
+    }
+  }
+}

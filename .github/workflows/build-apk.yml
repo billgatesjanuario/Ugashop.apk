@@ -1,0 +1,67 @@
+name: Build Ugashop Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Restore debug signing keystore
+        shell: bash
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -alias androiddebugkey -storepass android -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Build Ugashop APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Prepare Ugashop.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk Ugashop.apk
+
+      - name: Upload Ugashop APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ugashop-APK
+          path: Ugashop.apk
+          retention-days: 30
+
+      - name: Publish direct APK download on GitHub Releases
+        uses: softprops/action-gh-release@v2
+        continue-on-error: true
+        with:
+          tag_name: latest-apk
+          name: Ugashop Latest APK
+          body: Download **Ugashop.apk** below to install directly on your Android phone.
+          files: Ugashop.apk
+          make_latest: true

@@ -1,0 +1,6 @@
+{
+  "name": "Ugashop",
+  "description": "Uganda's mobile marketplace to find lowest prices near you and chat sellers on WhatsApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
