@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -415,17 +416,20 @@ private fun UgashopMarketplaceSession(
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = UgashopCreamBg,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbarHostState,
                     modifier = Modifier.padding(bottom = 96.dp),
                 )
             },
-        ) { _ ->
+        ) { innerPadding ->
             NavHost(
                 navController = navController,
                 startDestination = UgashopRoutes.HOME,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
             ) {
                 composable(UgashopRoutes.HOME) {
                     HomeScreen(
