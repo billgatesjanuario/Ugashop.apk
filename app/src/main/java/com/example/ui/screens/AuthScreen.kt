@@ -111,8 +111,12 @@ fun AuthScreen(
     val hasExistingPhoneAccount = savedAccount != null &&
         savedAccount.provider == AuthProvider.PHONE &&
         savedAccount.phone.isNotBlank()
-    var isSignUpMode by rememberSaveable(hasExistingPhoneAccount) {
-        mutableStateOf(!hasExistingPhoneAccount)
+    val hasExistingGoogleAccount = savedAccount != null &&
+        savedAccount.provider == AuthProvider.GOOGLE &&
+        savedAccount.email.isNotBlank()
+    val hasExistingAccount = hasExistingPhoneAccount || hasExistingGoogleAccount
+    var isSignUpMode by rememberSaveable(hasExistingAccount) {
+        mutableStateOf(!hasExistingAccount)
     }
     var fullNameInput by rememberSaveable { mutableStateOf("") }
     var phoneInput by rememberSaveable(savedAccount?.phone) {
@@ -249,7 +253,7 @@ fun AuthScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Sign up or sign in to buy, chat with Ugandan sellers, and unlock nearby deal alerts.",
+                    text = "Create an account or sign in once with Phone or Google — your account stays logged in until you choose to log out.",
                     style = MaterialTheme.typography.bodySmall,
                     color = UgashopMuted,
                     textAlign = TextAlign.Center,
@@ -517,15 +521,51 @@ fun AuthScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                if (!isSignUpMode && hasExistingGoogleAccount) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = LowestPriceBg,
+                        border = BorderStroke(1.dp, LowestPriceGreen.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .testTag("auth_registered_google_hint"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = LowestPriceGreen,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Use your Google account: ${savedAccount?.email}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = LowestPriceGreen,
+                            )
+                        }
+                    }
+                }
+
                 Surface(
                     onClick = {
                         if (!isLoading) {
                             isLoading = true
                             authError = null
+                            val expectedGoogleEmail = if (!isSignUpMode && hasExistingGoogleAccount) {
+                                savedAccount?.email
+                            } else {
+                                null
+                            }
                             GoogleAuthHelper.onGoogleSignInClicked(
                                 context = context,
                                 credentialManager = credentialManager,
                                 scope = scope,
+                                expectedEmail = expectedGoogleEmail,
                                 onAuthSuccess = { user ->
                                     isLoading = false
                                     onAuthSuccess(user)
@@ -581,7 +621,7 @@ fun AuthScreen(
                                 }
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = "Sign in with Google",
+                                    text = if (isSignUpMode) "Sign up with Google" else "Sign in with Google",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White,
                                 )

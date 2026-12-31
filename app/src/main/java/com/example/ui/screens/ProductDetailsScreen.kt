@@ -339,7 +339,7 @@ fun ProductDetailsScreen(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "${product.city} • ${product.locationArea} • ${String.format("%.1f", product.distanceKm)} km",
+                                text = "${product.city} • ${product.locationArea} • ~${String.format("%.1f", product.distanceKm)} km away",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = UgashopInk,
                             )
@@ -373,14 +373,15 @@ fun ProductDetailsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             AsyncImage(
-                                model = R.drawable.img_seller_avatar,
+                                model = product.sellerAvatarUri ?: R.drawable.img_seller_avatar,
                                 contentDescription = product.shopName,
                                 placeholder = sellerAvatarPreview,
                                 error = sellerAvatarPreview,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(46.dp)
-                                    .clip(CircleShape),
+                                    .clip(CircleShape)
+                                    .testTag("details_seller_avatar"),
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -791,7 +792,7 @@ private fun ShopLocationMapCard(
                 color = UgashopPeachSoft,
             ) {
                 Text(
-                    text = "${String.format("%.1f", product.distanceKm)} km away",
+                    text = "~${String.format("%.1f", product.distanceKm)} km away",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = UgashopOrangeDark,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

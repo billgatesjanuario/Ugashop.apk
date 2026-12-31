@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         FavoriteEntity::class,
         UserPrefsEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class UgashopDatabase : RoomDatabase() {

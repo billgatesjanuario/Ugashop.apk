@@ -2,7 +2,9 @@ package com.example.data.local
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.example.model.MobileMoneyCarrier
 import com.example.model.Product
+import com.example.model.SellerVerificationStatus
 import com.example.model.SpecItem
 
 @Entity(tableName = "posted_products")
@@ -25,6 +27,10 @@ data class PostedProductEntity(
     val imageUrlsSerialized: String,
     val freeDelivery: Boolean,
     val createdAtMillis: Long,
+    val ownerId: String = "",
+    val sellerAvatarUri: String = "",
+    val latitude: Double = 0.3136,
+    val longitude: Double = 32.5811,
 ) {
     fun toProduct(): Product {
         val urls = imageUrlsSerialized
@@ -58,6 +64,10 @@ data class PostedProductEntity(
             freeDelivery = freeDelivery,
             createdAtMillis = createdAtMillis,
             isUserPosted = true,
+            latitude = latitude,
+            longitude = longitude,
+            ownerId = ownerId,
+            sellerAvatarUri = sellerAvatarUri.ifBlank { null },
         )
     }
 
@@ -81,6 +91,10 @@ data class PostedProductEntity(
             imageUrlsSerialized = product.imageUrls.joinToString("|"),
             freeDelivery = product.freeDelivery,
             createdAtMillis = product.createdAtMillis,
+            ownerId = product.ownerId,
+            sellerAvatarUri = product.sellerAvatarUri ?: "",
+            latitude = product.latitude,
+            longitude = product.longitude,
         )
     }
 }
@@ -156,4 +170,15 @@ data class UserPrefsEntity(
     val registeredProvider: String = "PHONE",
     val isSignedIn: Boolean = false,
     val isGuest: Boolean = false,
+    val sellerStatus: String = SellerVerificationStatus.UNVERIFIED.name,
+    val sellerSelfieUri: String = "",
+    val sellerShopName: String = "",
+    val sellerDistrict: String = "Kampala",
+    val sellerTown: String = "",
+    val sellerStreet: String = "",
+    val sellerNin: String = "",
+    val sellerDob: String = "",
+    val sellerPhone: String = "",
+    val sellerCarrier: String = MobileMoneyCarrier.MTN.name,
+    val sellerOwnerKey: String = "",
 )

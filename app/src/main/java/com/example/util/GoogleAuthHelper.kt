@@ -48,15 +48,10 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 
 object GoogleAuthHelper {
 
-    @Suppress("DiscouragedApi")
     private fun resolveWebClientId(context: Context): String? {
-        val resId = context.resources.getIdentifier(
-            "default_web_client_id",
-            "string",
-            context.packageName,
-        )
-        if (resId == 0) return null
-        return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+        return runCatching { context.getString(R.string.default_web_client_id) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() && !it.startsWith("REPLACE") }
     }
 
     private fun ensureFirebaseReady(context: Context): Boolean {
@@ -77,6 +72,7 @@ object GoogleAuthHelper {
             onUnauthenticated()
             return
         }
+        // Keep previously signed-in Google account permanently logged in until explicit Logout
         val current = runCatching { Firebase.auth.currentUser }.getOrNull()
         if (current != null) {
             onAuthSuccess(current)
@@ -119,29 +115,64 @@ object GoogleAuthHelper {
         }
     }
 
+    fun validateExactGoogleAccount(expectedEmail: String?, selectedEmail: String?): String? {
+        val expected = expectedEmail?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val selected = selectedEmail?.trim().orEmpty()
+        return if (selected.equals(expected, ignoreCase = true)) {
+            null
+        } else {
+            "Please sign in with the exact Google account you used to sign up ($expected)."
+        }
+    }
+
     fun onGoogleSignInClicked(
         context: Context,
         credentialManager: CredentialManager,
         scope: CoroutineScope,
+        expectedEmail: String? = null,
         onAuthSuccess: (FirebaseUser?) -> Unit,
         onAuthError: (String) -> Unit,
         onAuthCancelled: () -> Unit = {},
     ) {
         if (!ensureFirebaseReady(context)) {
-            onAuthError("Google Sign-In is unavailable in this build. Use Phone Sign Up / Sign In below or Continue as Guest.")
+            onAuthError("Google Sign-In is unavailable offline or on this device. Use Phone Sign Up / Sign In above or Continue as Guest.")
             return
         }
+        // If Firebase already holds a valid user session matching the expected account, immediately restore it
+        val existingUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        var hadCachedMismatch = false
+        if (existingUser != null) {
+            val mismatchError = validateExactGoogleAccount(expectedEmail, existingUser.email)
+            if (mismatchError == null) {
+                onAuthSuccess(existingUser)
+                return
+            } else {
+                // Mismatched cached user — clear it before opening the account picker
+                hadCachedMismatch = true
+                runCatching { Firebase.auth.signOut() }
+            }
+        }
         val activity = context.findActivity() ?: run {
-            onAuthError("Unable to launch Google Sign-In without an Activity context.")
+            onAuthError("Unable to open Google account picker from this screen. Please try again.")
             return
         }
         val clientId = resolveWebClientId(context) ?: run {
-            onAuthError("Google Sign-In configuration missing. Use Phone Sign Up / Sign In below.")
+            onAuthError("Google Web Client ID is missing in build config. Use Phone Sign Up / Sign In above.")
             return
         }
 
         scope.launch {
             try {
+                // Clear Credential Manager state only when recovering from a mismatched cached session
+                if (hadCachedMismatch) {
+                    runCatching {
+                        withContext(NonCancellable) {
+                            credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                        }
+                    }
+                }
+
+                // Primary: explicit "Sign in / Sign up with Google" sheet (supports new + existing accounts)
                 val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
                 val primaryRequest = GetCredentialRequest.Builder()
                     .addCredentialOption(signInOption)
@@ -154,7 +185,7 @@ object GoogleAuthHelper {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (primaryEx: Throwable) {
-                    Log.w(AUTH_TAG, "Primary GetSignInWithGoogleOption failed, trying GetGoogleIdOption fallback: ${primaryEx.message}")
+                    Log.w(AUTH_TAG, "GetSignInWithGoogleOption fallback triggered: ${primaryEx.message}")
                     val fallbackOption = GetGoogleIdOption.Builder()
                         .setFilterByAuthorizedAccounts(false)
                         .setServerClientId(clientId)
@@ -167,30 +198,48 @@ object GoogleAuthHelper {
                 }
 
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                    val googleCredential = GoogleIdTokenCredential.createFrom(cred.data)
+                    val mismatchError = validateExactGoogleAccount(expectedEmail, googleCredential.id)
+                    if (mismatchError != null) {
+                        withContext(NonCancellable) {
+                            runCatching {
+                                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                            }
+                        }
+                        onAuthError(mismatchError)
+                        return@launch
+                    }
+                    val token = googleCredential.idToken
                     val result = Firebase.auth
                         .signInWithCredential(GoogleAuthProvider.getCredential(token, null))
                         .await()
                     onAuthSuccess(result.user)
                 } else {
-                    onAuthError("Unexpected credential type returned by Google.")
+                    onAuthError("Google returned an unexpected sign-in response. Try again or use Phone Sign Up.")
                 }
             } catch (e: GetCredentialCancellationException) {
-                Log.w(AUTH_TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
+                Log.w(AUTH_TAG, "Google Sign-In cancelled: ${e.message}")
                 onAuthCancelled()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 Log.e(AUTH_TAG, "Google Sign-In failed", e)
+                val msg = e.message.orEmpty()
+                val cls = e.javaClass.simpleName
                 val friendly = when {
-                    e.message?.contains("NoCredential", ignoreCase = true) == true ||
-                        e.javaClass.simpleName.contains("NoCredential", ignoreCase = true) ->
-                        "No Google account found on this phone. Add one in Android Settings or sign up with Phone below."
-                    e.message?.contains("developer error", ignoreCase = true) == true ||
-                        e.message?.contains("10:", ignoreCase = true) == true ||
-                        e.message?.contains("28444", ignoreCase = true) == true ->
-                        "Google Sign-In key mismatch on this device. Please use Phone Sign Up / Sign In below."
-                    else -> e.localizedMessage ?: "Google Sign-In failed. Try Phone Sign Up / Sign In below."
+                    msg.contains("NoCredential", ignoreCase = true) ||
+                        cls.contains("NoCredential", ignoreCase = true) ->
+                        "No Google account is signed in on this phone. Add a Google account in Android Settings, or create your Ugashop account with Phone above."
+                    msg.contains("network", ignoreCase = true) ||
+                        msg.contains("7:", ignoreCase = true) ->
+                        "Network error while contacting Google. Check your internet connection or use Phone Sign Up above."
+                    msg.contains("developer error", ignoreCase = true) ||
+                        msg.contains("10:", ignoreCase = true) ||
+                        msg.contains("28444", ignoreCase = true) ||
+                        msg.contains("Calling package", ignoreCase = true) ->
+                        "Google Play Services could not verify this APK signature on your device. Please use Phone Sign Up / Sign In above (stays logged in permanently)."
+                    else -> e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Could not sign in with Google. Please check your connection or use Phone Sign Up / Sign In above."
                 }
                 onAuthError(friendly)
             }

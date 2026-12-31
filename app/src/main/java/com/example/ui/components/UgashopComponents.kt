@@ -549,7 +549,7 @@ fun ProductGridCard(
                         modifier = Modifier.size(12.dp),
                     )
                     Text(
-                        text = "${product.locationArea} • ${String.format("%.1f", product.distanceKm)} km",
+                        text = "${product.locationArea} • ~${String.format("%.1f", product.distanceKm)} km",
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                         color = UgashopMuted,
                         maxLines = 1,

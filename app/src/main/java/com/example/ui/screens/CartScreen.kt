@@ -58,6 +58,8 @@ import com.example.model.CartDisplayItem
 import com.example.model.OrderRecord
 import com.example.model.PaymentMethod
 import com.example.model.Product
+import com.example.ui.components.AirtelMoneyIcon
+import com.example.ui.components.MtnMomoIcon
 import com.example.ui.components.ProductPhoto
 import com.example.ui.theme.LowestPriceGreen
 import com.example.ui.theme.UgashopBorder
@@ -208,7 +210,10 @@ fun CartScreen(
                             activeBorder = Color(0xFFEAB308),
                             activeText = Color(0xFF111827),
                             onClick = { selectedPayment = PaymentMethod.MTN_MOMO },
-                            modifier = Modifier.weight(1f),
+                            brandIcon = { MtnMomoIcon(size = 24.dp) },
+                            modifier = Modifier
+                                .weight(1.05f)
+                                .testTag("cart_pay_mtn"),
                         )
                         PaymentOptionChip(
                             label = "Airtel Money",
@@ -217,7 +222,10 @@ fun CartScreen(
                             activeBorder = Color(0xFFDC2626),
                             activeText = Color(0xFFB91C1C),
                             onClick = { selectedPayment = PaymentMethod.AIRTEL_MONEY },
-                            modifier = Modifier.weight(1f),
+                            brandIcon = { AirtelMoneyIcon(size = 24.dp) },
+                            modifier = Modifier
+                                .weight(1.05f)
+                                .testTag("cart_pay_airtel"),
                         )
                         PaymentOptionChip(
                             label = "Cash",
@@ -226,7 +234,9 @@ fun CartScreen(
                             activeBorder = UgashopOrange,
                             activeText = UgashopOrange,
                             onClick = { selectedPayment = PaymentMethod.CASH_ON_DELIVERY },
-                            modifier = Modifier.weight(0.8f),
+                            modifier = Modifier
+                                .weight(0.7f)
+                                .testTag("cart_pay_cash"),
                         )
                     }
                 }
@@ -334,6 +344,7 @@ private fun PaymentOptionChip(
     activeBorder: Color,
     activeText: Color,
     onClick: () -> Unit,
+    brandIcon: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -344,16 +355,26 @@ private fun PaymentOptionChip(
             width = if (selected) 1.5.dp else 1.dp,
             color = if (selected) activeBorder else UgashopBorder,
         ),
-        modifier = modifier.height(44.dp),
+        modifier = modifier.height(48.dp),
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            if (brandIcon != null) {
+                brandIcon()
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 11.5.sp,
                 ),
                 color = if (selected) activeText else UgashopMuted,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

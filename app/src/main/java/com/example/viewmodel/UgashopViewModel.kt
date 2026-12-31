@@ -16,7 +16,6 @@ import com.example.model.AuthProvider
 import com.example.model.CartDisplayItem
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
-import com.example.model.MobileMoneyCarrier
 import com.example.model.NotificationAlert
 import com.example.model.OrderRecord
 import com.example.model.PaymentMethod
@@ -29,6 +28,7 @@ import com.example.model.UserProfile
 import com.example.util.FormatUtils
 import com.example.util.LocationLookupResult
 import com.example.util.NetworkConnectivityMonitor
+import com.example.util.VoiceNoteHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -78,13 +79,12 @@ data class UgashopUiState(
     val locationError: String? = null,
     val sellerStatus: SellerVerificationStatus = SellerVerificationStatus.UNVERIFIED,
     val currentUserApplication: SellerApplication? = null,
-    val adminApplications: List<SellerApplication> = emptyList(),
     val auth: AuthUiState = AuthUiState(),
     val chatThreads: List<ChatThread> = emptyList(),
     val activeChatId: String? = null,
     val orders: List<OrderRecord> = emptyList(),
-    val notifications: List<NotificationAlert> = UgandaMockData.notifications,
-    val unreadNotificationsCount: Int = 2,
+    val notifications: List<NotificationAlert> = emptyList(),
+    val unreadNotificationsCount: Int = 0,
     val arrivalBanner: NotificationAlert? = null,
     val requestedAccountTab: Int? = null,
 )
@@ -114,8 +114,18 @@ class UgashopViewModel(
     private val sendArrivalNotification: suspend (Product, String, String, Double) -> Boolean,
 ) : ViewModel() {
 
+    private val currentOwnerKey: String
+        get() = when {
+            currentUserId != null -> currentUserId
+            localAccount != null && localAccount.phone.isNotBlank() -> "phone_${localAccount.phone}"
+            localAccount != null && localAccount.email.isNotBlank() -> "email_${localAccount.email}"
+            else -> "local_guest"
+        }
+
     private val isSignedInSession: Boolean
         get() = currentUserId != null || localAccount != null
+
+    private val seedProductIds: Set<String> = UgandaMockData.initialProducts.map { it.id }.toSet()
 
     private val searchQuery = MutableStateFlow("")
     private val selectedCategory = MutableStateFlow<String?>(null)
@@ -130,14 +140,16 @@ class UgashopViewModel(
     private val detectedGpsLabel = MutableStateFlow<String?>(null)
     private val locationError = MutableStateFlow<String?>(null)
     private val userCoordinates = MutableStateFlow(0.3136 to 32.5811)
+    private var hasExplicitCoordinates = false
 
-    private val sellerStatus = MutableStateFlow(SellerVerificationStatus.UNVERIFIED)
-    private val adminApplications = MutableStateFlow(initialMockSellerApplications())
+    private val sellerStatusOverride = MutableStateFlow<SellerVerificationStatus?>(null)
+    private val currentApplicationOverride = MutableStateFlow<SellerApplication?>(null)
 
     private val chatThreads = MutableStateFlow(initialMockChats())
     private val activeChatId = MutableStateFlow<String?>(null)
     private val localOrders = MutableStateFlow<List<OrderRecord>>(emptyList())
-    private val localArrivalAlerts = MutableStateFlow<List<NotificationAlert>>(emptyList())
+    private val localAlerts = MutableStateFlow<List<NotificationAlert>>(emptyList())
+    private val readNotificationIds = MutableStateFlow<Set<String>>(emptySet())
     private val arrivalBanner = MutableStateFlow<NotificationAlert?>(null)
     private val requestedAccountTab = MutableStateFlow<Int?>(null)
 
@@ -152,7 +164,6 @@ class UgashopViewModel(
             emit(fallback)
         }
 
-    // Auth-gated Firestore streams (ONLY attached when currentUserId != null)
     private val cloudListingsFlow: Flow<List<CloudListing>> =
         if (currentUserId != null && firestoreRepository != null) {
             firestoreRepository.observeActiveListings()
@@ -174,7 +185,7 @@ class UgashopViewModel(
             firestoreRepository.observeUserLikes(currentUserId)
                 .safeCloudCatch("likes", emptyList())
         } else {
-            flowOf(emptyList())
+            flowOf(null).let { flowOf(emptyList()) }
         }
 
     private val cloudNotificationsFlow: Flow<List<ArrivalNotificationDoc>> =
@@ -260,6 +271,7 @@ class UgashopViewModel(
         val favIds: Set<String>,
         val favProducts: List<Product>,
         val localProfile: UserProfile,
+        val authPrefs: AuthPrefsSnapshot,
     )
 
     private val localBundleFlow = combine(
@@ -269,26 +281,29 @@ class UgashopViewModel(
         localRepository.favoriteProducts,
         localRepository.userProfile,
     ) { products, cartMap, favIds, favProducts, profile ->
-        LocalBundle(products, cartMap, favIds, favProducts, profile)
+        LocalBundle(products, cartMap, favIds, favProducts, profile, AuthPrefsSnapshot())
+    }.combine(localRepository.authPrefs) { bundle, prefs ->
+        bundle.copy(authPrefs = prefs)
     }
 
     private data class SocialBundle(
-        val status: SellerVerificationStatus,
-        val apps: List<SellerApplication>,
+        val statusOverride: SellerVerificationStatus?,
+        val appOverride: SellerApplication?,
         val chats: List<ChatThread>,
         val activeChatId: String?,
         val localOrders: List<OrderRecord>,
         val localAlerts: List<NotificationAlert>,
+        val readIds: Set<String>,
         val banner: NotificationAlert?,
         val requestedTab: Int?,
     )
 
     private val socialBundleFlow = combine(
-        combine(sellerStatus, adminApplications, chatThreads) { s, a, c -> Triple(s, a, c) },
-        combine(activeChatId, localOrders, localArrivalAlerts) { cId, ord, alerts -> Triple(cId, ord, alerts) },
-        combine(arrivalBanner, requestedAccountTab) { b, t -> b to t },
-    ) { (status, apps, chats), (cId, ord, alerts), (banner, tab) ->
-        SocialBundle(status, apps, chats, cId, ord, alerts, banner, tab)
+        combine(sellerStatusOverride, currentApplicationOverride, chatThreads) { s, a, c -> Triple(s, a, c) },
+        combine(activeChatId, localOrders, localAlerts) { cId, ord, alerts -> Triple(cId, ord, alerts) },
+        combine(readNotificationIds, arrivalBanner, requestedAccountTab) { r, b, t -> Triple(r, b, t) },
+    ) { (status, app, chats), (cId, ord, alerts), (readIds, banner, tab) ->
+        SocialBundle(status, app, chats, cId, ord, alerts, readIds, banner, tab)
     }
 
     val uiState: StateFlow<UgashopUiState> = combine(
@@ -298,7 +313,16 @@ class UgashopViewModel(
         locationUiFlags,
         combine(connectivityMonitor.isOnline, socialBundleFlow) { online, social -> online to social },
     ) { local, cloud, params, uiFlags, (online, social) ->
-        val effectiveProfile = when {
+        val prefs = local.authPrefs
+        val persistedOwnerMatches = prefs.sellerOwnerKey.isBlank() || prefs.sellerOwnerKey == currentOwnerKey
+        val resolvedSellerStatus = social.statusOverride
+            ?: if (persistedOwnerMatches && !isGuestMode) prefs.sellerStatus else SellerVerificationStatus.UNVERIFIED
+        val resolvedSellerApp = social.appOverride
+            ?: if (persistedOwnerMatches && !isGuestMode) prefs.sellerApplication else null
+        val resolvedSelfieUri = resolvedSellerApp?.selfiePhotoUri
+            ?: if (persistedOwnerMatches && !isGuestMode) prefs.sellerSelfieUri else null
+
+        val baseProfile = when {
             cloud.cloudProfile != null -> cloud.cloudProfile.toUserProfile()
             currentUserDisplayName != null && local.localProfile.buyerName == "Januario Kato" ->
                 local.localProfile.copy(buyerName = currentUserDisplayName)
@@ -309,6 +333,9 @@ class UgashopViewModel(
                 )
             else -> local.localProfile
         }
+        val effectiveProfile = baseProfile.copy(
+            sellerAvatarUri = resolvedSelfieUri ?: baseProfile.sellerAvatarUri,
+        )
 
         val (userLat, userLng) = uiFlags.coords
         val cloudConverted = cloud.cloudListings.map { it.toProduct(currentUserId) }
@@ -319,10 +346,22 @@ class UgashopViewModel(
             local.products
         }
 
-        // Compute live distanceKm from user's active coordinates to each shop
+        // Recompute distance from user's active coordinates & attribute ownership to active account ONLY
         val products = mergedRaw.map { p ->
             val dKm = UgandaMockData.distanceKm(userLat, userLng, p.latitude, p.longitude)
-            p.copy(distanceKm = dKm)
+            val isOwnedByCurrent = when {
+                p.ownerId.isNotBlank() -> p.ownerId == currentOwnerKey
+                else -> p.isUserPosted && p.id.startsWith("user_")
+            }
+            p.copy(
+                distanceKm = dKm,
+                isUserPosted = isOwnedByCurrent,
+                sellerAvatarUri = if (isOwnedByCurrent && resolvedSelfieUri != null) {
+                    resolvedSelfieUri
+                } else {
+                    p.sellerAvatarUri
+                },
+            )
         }
 
         val lowestIds = products.groupBy { it.compareKey }
@@ -344,24 +383,30 @@ class UgashopViewModel(
         val activeLocation = effectiveProfile.selectedLocation
         val isSpecificLocation = activeLocation != "Kampala, Uganda"
 
-        // OFFLINE RULE: If user is offline, nearby marketplace discovery returns empty
-        // and only Liked items remain accessible!
+        // OFFLINE RULE: Offline hides nearby marketplace items while Liked items stay accessible.
         val homeSorted = if (!online) {
             emptyList()
         } else if (isSpecificLocation) {
             val matching = products.filter {
                 it.locationArea.equals(activeLocation, ignoreCase = true) ||
-                    it.city.equals(activeLocation, ignoreCase = true)
-            }.sortedBy { it.priceUgx }
-            val others = products.filterNot {
-                it.locationArea.equals(activeLocation, ignoreCase = true) ||
-                    it.city.equals(activeLocation, ignoreCase = true)
-            }.sortedBy { it.priceUgx }
+                    it.city.equals(activeLocation, ignoreCase = true) ||
+                    it.distanceKm <= 15.0
+            }.sortedWith(
+                compareBy<Product> {
+                    !(it.locationArea.equals(activeLocation, ignoreCase = true) ||
+                        it.city.equals(activeLocation, ignoreCase = true))
+                }.thenBy { it.distanceKm }.thenBy { it.priceUgx }
+            )
+            val matchedIds = matching.map { it.id }.toSet()
+            val others = products.filterNot { it.id in matchedIds }
+                .sortedWith(compareBy<Product> { it.distanceKm }.thenBy { it.priceUgx })
             matching + others
         } else {
-            val userPosted = products.filter { it.isUserPosted }
-            val seeded = products.filterNot { it.isUserPosted }
-            userPosted + seeded
+            val newlyAdded = products.filter { it.id !in seedProductIds }
+                .sortedByDescending { it.createdAtMillis }
+            val seeded = products.filter { it.id in seedProductIds }
+                .sortedWith(compareBy<Product> { it.distanceKm }.thenBy { it.priceUgx })
+            newlyAdded + seeded
         }
 
         val sortedResults = if (!online) {
@@ -406,20 +451,20 @@ class UgashopViewModel(
                         val inArea = filtered.filter {
                             it.locationArea.equals(effectiveArea, ignoreCase = true) ||
                                 it.city.equals(effectiveArea, ignoreCase = true)
-                        }.sortedBy { it.priceUgx }
+                        }.sortedWith(compareBy<Product> { it.distanceKm }.thenBy { it.priceUgx })
                         val rest = filtered.filterNot {
                             it.locationArea.equals(effectiveArea, ignoreCase = true) ||
                                 it.city.equals(effectiveArea, ignoreCase = true)
-                        }.sortedBy { it.priceUgx }
+                        }.sortedWith(compareBy<Product> { it.distanceKm }.thenBy { it.priceUgx })
                         inArea + rest
                     } else {
                         filtered.sortedBy { it.priceUgx }
                     }
                 }
-                SortOption.NEAREST -> filtered.sortedBy { it.distanceKm }
+                SortOption.NEAREST -> filtered.sortedWith(compareBy<Product> { it.distanceKm }.thenBy { it.priceUgx })
                 SortOption.NEWEST -> filtered.sortedByDescending { it.createdAtMillis }
                 SortOption.VERIFIED_SHOPS -> filtered.sortedWith(
-                    compareByDescending<Product> { it.isVerifiedShop }.thenBy { it.priceUgx }
+                    compareByDescending<Product> { it.isVerifiedShop }.thenBy { it.distanceKm }.thenBy { it.priceUgx }
                 )
             }
         }
@@ -430,14 +475,65 @@ class UgashopViewModel(
         val totalCount = cartList.sumOf { it.quantity }
         val totalPrice = cartList.sumOf { it.product.priceUgx * it.quantity }
 
+        // Live Alerts: Latest Added Items + Ever-Liked Items + Arrival Alerts
+        val latestAddedAlerts = products
+            .sortedByDescending { it.createdAtMillis }
+            .take(4)
+            .map { item ->
+                val isSellerNew = item.id !in seedProductIds
+                NotificationAlert(
+                    id = "latest_${item.id}",
+                    title = if (isSellerNew) "New Item Added • ${item.shopName}" else "Latest Arrival • ${item.name}",
+                    message = "${item.name} (${FormatUtils.formatUgx(item.priceUgx)}) in ${item.locationArea}, ${item.city} — ${String.format("%.1f km", item.distanceKm)} away.",
+                    timeAgo = FormatUtils.formatPostedAgo(item.createdAtMillis),
+                    isUnread = ("latest_${item.id}") !in social.readIds,
+                    targetQuery = item.name,
+                    arrivedCity = item.city,
+                    nearbyArea = item.locationArea,
+                    matchedProductId = item.id,
+                    distanceKm = item.distanceKm,
+                    imageUrl = item.imageUrls.firstOrNull(),
+                )
+            }
+
+        val likedAlerts = mergedLiked.map { liked ->
+            val currentItem = productById[liked.id] ?: liked
+            val bestNearby = products
+                .filter {
+                    it.id != currentItem.id &&
+                        (it.compareKey.equals(currentItem.compareKey, ignoreCase = true) ||
+                            it.category.equals(currentItem.category, ignoreCase = true))
+                }
+                .minByOrNull { it.distanceKm }
+            val displayItem = bestNearby ?: currentItem
+            NotificationAlert(
+                id = "liked_alert_${liked.id}",
+                title = "Liked Item Alert • ${liked.name}",
+                message = if (bestNearby != null) {
+                    "Nearby match at ${bestNearby.shopName} (${bestNearby.locationArea}) for ${FormatUtils.formatUgx(bestNearby.priceUgx)} — ${String.format("%.1f km", bestNearby.distanceKm)} away."
+                } else {
+                    "Saved from ${currentItem.shopName} in ${currentItem.locationArea} at ${FormatUtils.formatUgx(currentItem.priceUgx)}."
+                },
+                timeAgo = "Liked",
+                isUnread = ("liked_alert_${liked.id}") !in social.readIds,
+                targetQuery = liked.name,
+                arrivedCity = displayItem.city,
+                nearbyArea = displayItem.locationArea,
+                matchedProductId = displayItem.id,
+                distanceKm = displayItem.distanceKm,
+                imageUrl = displayItem.imageUrls.firstOrNull(),
+            )
+        }
+
         val cloudAlerts = cloud.cloudNotifications.map { it.toNotificationAlert() }
-        val combinedAlerts = (cloudAlerts + social.localAlerts + UgandaMockData.notifications)
+        val combinedAlerts = (social.localAlerts + cloudAlerts + latestAddedAlerts + likedAlerts)
             .distinctBy { it.id }
+            .map { alert ->
+                if (alert.id in social.readIds) alert.copy(isUnread = false) else alert
+            }
 
         val combinedOrders = (cloud.cloudOrders.map { it.toOrderRecord() } + social.localOrders)
             .distinctBy { it.id }
-
-        val userApp = social.apps.firstOrNull { it.isCurrentUser }
 
         val resolvedAccount = when {
             currentUserId != null -> RegisteredAccount(
@@ -482,9 +578,8 @@ class UgashopViewModel(
             isLocating = uiFlags.locating,
             detectedGpsLabel = uiFlags.gpsLabel,
             locationError = uiFlags.locError,
-            sellerStatus = social.status,
-            currentUserApplication = userApp,
-            adminApplications = social.apps,
+            sellerStatus = resolvedSellerStatus,
+            currentUserApplication = resolvedSellerApp,
             auth = authUi,
             chatThreads = social.chats,
             activeChatId = social.activeChatId,
@@ -499,7 +594,6 @@ class UgashopViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = UgashopUiState(
             isOnline = connectivityMonitor.isOnline.value,
-            adminApplications = initialMockSellerApplications(),
             chatThreads = initialMockChats(),
             auth = AuthUiState(
                 isSessionActive = true,
@@ -511,13 +605,30 @@ class UgashopViewModel(
     )
 
     init {
+        // Hydrate initial coordinates from saved location so startup distances match user's area
+        viewModelScope.launch {
+            val savedLoc = localRepository.userProfile.firstOrNull()?.selectedLocation
+            if (!hasExplicitCoordinates && !savedLoc.isNullOrBlank()) {
+                userCoordinates.value = UgandaMockData.coordinatesForArea(savedLoc)
+            }
+        }
+
         if (currentUserId != null && firestoreRepository != null) {
             viewModelScope.launch {
                 if (connectivityMonitor.checkCurrentConnectivity()) {
                     firestoreRepository.seedInitialCatalogIfEmpty(UgandaMockData.initialProducts)
                 }
             }
-            // Mirror cloud likes into Room so offline liked items always stay up to date
+            // Mirror cloud seller listings into Room so all accounts on the device see them everywhere
+            viewModelScope.launch {
+                cloudListingsFlow.collect { cloudListings ->
+                    if (cloudListings.isNotEmpty()) {
+                        val mapped = cloudListings.map { it.toProduct(currentUserId) }
+                        localRepository.cacheCloudListings(mapped, seedProductIds)
+                    }
+                }
+            }
+            // Mirror cloud likes into Room so offline & liked alerts stay synchronized
             viewModelScope.launch {
                 cloudLikesFlow.collect { cloudLikes ->
                     if (cloudLikes.isNotEmpty()) {
@@ -537,7 +648,8 @@ class UgashopViewModel(
     }
 
     fun markNotificationRead(notificationId: String) {
-        localArrivalAlerts.value = localArrivalAlerts.value.map {
+        readNotificationIds.value = readNotificationIds.value + notificationId
+        localAlerts.value = localAlerts.value.map {
             if (it.id == notificationId) it.copy(isUnread = false) else it
         }
         if (currentUserId != null && firestoreRepository != null) {
@@ -549,10 +661,21 @@ class UgashopViewModel(
 
     // --- Chat ---
     fun openChatForProduct(product: Product): String {
+        val productImage = product.imageUrls.firstOrNull()
         val existing = chatThreads.value.firstOrNull {
             it.shopName.equals(product.shopName, ignoreCase = true)
         }
         if (existing != null) {
+            val updated = existing.copy(
+                locationArea = "${product.locationArea}, ${product.city}",
+                isVerified = product.isVerifiedShop || existing.isVerified,
+                productName = product.name,
+                productPriceUgx = product.priceUgx,
+                productImageUrl = productImage ?: existing.productImageUrl,
+                whatsappNumber = product.whatsappNumber.ifBlank { existing.whatsappNumber },
+                sellerAvatarUri = product.sellerAvatarUri ?: existing.sellerAvatarUri,
+            )
+            chatThreads.value = listOf(updated) + chatThreads.value.filterNot { it.id == existing.id }
             activeChatId.value = existing.id
             return existing.id
         }
@@ -572,6 +695,8 @@ class UgashopViewModel(
                     timeLabel = "Now",
                 )
             ),
+            sellerAvatarUri = product.sellerAvatarUri,
+            productImageUrl = productImage,
         )
         chatThreads.value = listOf(newThread) + chatThreads.value
         activeChatId.value = newThread.id
@@ -600,6 +725,34 @@ class UgashopViewModel(
             val reply = ChatMessage(
                 id = "m_rep_${System.currentTimeMillis()}",
                 text = "Yes, it's in stock at ${target.locationArea}! Ready for same-day boda delivery or pickup.",
+                isFromMe = false,
+                timeLabel = "Just now",
+            )
+            chatThreads.value = chatThreads.value.map { thread ->
+                if (thread.id == threadId) thread.copy(messages = thread.messages + reply) else thread
+            }
+        }
+    }
+
+    fun sendVoiceNote(threadId: String, audioUri: String, durationSec: Int) {
+        val safeDuration = durationSec.coerceAtLeast(1)
+        val myVoiceMsg = ChatMessage(
+            id = "v_${System.currentTimeMillis()}",
+            text = "Voice note (${VoiceNoteHelper.formatDuration(safeDuration)})",
+            isFromMe = true,
+            timeLabel = "Now",
+            audioUri = audioUri,
+            audioDurationSec = safeDuration,
+        )
+        chatThreads.value = chatThreads.value.map { thread ->
+            if (thread.id == threadId) thread.copy(messages = thread.messages + myVoiceMsg) else thread
+        }
+        viewModelScope.launch {
+            delay(700L)
+            val target = chatThreads.value.firstOrNull { it.id == threadId } ?: return@launch
+            val reply = ChatMessage(
+                id = "m_vrep_${System.currentTimeMillis()}",
+                text = "Thanks for your voice note! ${target.shopName} has received it and will reply shortly.",
                 isFromMe = false,
                 timeLabel = "Just now",
             )
@@ -700,6 +853,7 @@ class UgashopViewModel(
         } else {
             UgandaMockData.coordinatesForArea(areaName)
         }
+        hasExplicitCoordinates = true
         userCoordinates.value = lat to lng
 
         usingCurrentLocationLabel.value = isGps
@@ -766,10 +920,6 @@ class UgashopViewModel(
         }
     }
 
-    /**
-     * Evaluates liked items when user moves from [originCity] (e.g. Rubirizi) to [arrivedCity] (e.g. Kampala).
-     * Strictly skipped when offline per user's offline rule.
-     */
     fun triggerArrivalLikedDealMatch(
         originCity: String,
         arrivedCity: String,
@@ -788,7 +938,6 @@ class UgashopViewModel(
         if (!forceEvenIfSameCity && originCity.equals(arrivedCity, ignoreCase = true)) return
 
         viewModelScope.launch {
-            // Query cloud listings in the arrived city first
             val cloudInCity = if (currentUserId != null && firestoreRepository != null) {
                 firestoreRepository.queryActiveListingsInCity(arrivedCity)
                     .getOrNull()
@@ -843,7 +992,7 @@ class UgashopViewModel(
                 distanceKm = primary.distanceKm,
                 imageUrl = primary.imageUrls.firstOrNull(),
             )
-            localArrivalAlerts.value = listOf(alert) + localArrivalAlerts.value
+            localAlerts.value = listOf(alert) + localAlerts.value
             arrivalBanner.value = alert
 
             if (currentUserId != null && firestoreRepository != null) {
@@ -864,7 +1013,6 @@ class UgashopViewModel(
                 }
             }
 
-            // Fire Android system notification with item image (or words-only fallback if image fails)
             sendArrivalNotification(primary, originCity, arrivedCity, primary.distanceKm)
         }
     }
@@ -877,7 +1025,6 @@ class UgashopViewModel(
             }
             val currentFavs = uiState.value.offlineLikedProducts
             if (currentFavs.isEmpty()) {
-                // Auto-like the Rubirizi Galaxy A15 so the user immediately sees the full Rubirizi -> Kampala match!
                 val rubiriziSample = uiState.value.allProducts.firstOrNull { it.id == "p_samsung_rubirizi" }
                     ?: UgandaMockData.initialProducts.first { it.city == "Rubirizi" }
                 localRepository.toggleFavorite(rubiriziSample, currentlyFavorite = false)
@@ -886,6 +1033,7 @@ class UgashopViewModel(
                 }
             }
             val (kampalaLat, kampalaLng) = UgandaMockData.coordinatesForArea("Kampala, Uganda")
+            hasExplicitCoordinates = true
             userCoordinates.value = kampalaLat to kampalaLng
             val updated = uiState.value.userProfile.copy(
                 selectedLocation = "Kampala, Uganda",
@@ -995,7 +1143,7 @@ class UgashopViewModel(
         imageUrls: List<String>,
         freeDelivery: Boolean,
     ) {
-        if (sellerStatus.value != SellerVerificationStatus.APPROVED) return
+        if (uiState.value.sellerStatus != SellerVerificationStatus.APPROVED) return
 
         val locObj = UgandaMockData.locations.firstOrNull { it.name == locationArea }
         val city = locObj?.city ?: "Kampala"
@@ -1012,6 +1160,11 @@ class UgashopViewModel(
             .take(36)
             .ifEmpty { "custom-item-${System.currentTimeMillis()}" }
 
+        val (userLat, userLng) = userCoordinates.value
+        val distKm = UgandaMockData.distanceKm(userLat, userLng, lat, lng)
+        val selfieUri = uiState.value.userProfile.sellerAvatarUri
+            ?: uiState.value.currentUserApplication?.selfiePhotoUri
+
         val newProduct = Product(
             id = "user_${System.currentTimeMillis()}",
             name = name.trim(),
@@ -1026,7 +1179,7 @@ class UgashopViewModel(
             shopSalesCount = 1,
             locationArea = locationArea,
             city = city,
-            distanceKm = 0.9,
+            distanceKm = distKm,
             rating = 5.0,
             whatsappNumber = cleanPhone,
             imageUrls = resolvedImages,
@@ -1035,7 +1188,24 @@ class UgashopViewModel(
             isUserPosted = true,
             latitude = lat,
             longitude = lng,
+            ownerId = currentOwnerKey,
+            sellerAvatarUri = selfieUri,
         )
+
+        val newItemAlert = NotificationAlert(
+            id = "posted_${newProduct.id}",
+            title = "Latest Item Added • ${newProduct.shopName}",
+            message = "${newProduct.name} (${FormatUtils.formatUgx(newProduct.priceUgx)}) added in ${newProduct.locationArea} — ${String.format("%.1f km", distKm)} away.",
+            timeAgo = "Just now",
+            isUnread = true,
+            targetQuery = newProduct.name,
+            arrivedCity = newProduct.city,
+            nearbyArea = newProduct.locationArea,
+            matchedProductId = newProduct.id,
+            distanceKm = distKm,
+            imageUrl = newProduct.imageUrls.firstOrNull(),
+        )
+        localAlerts.value = listOf(newItemAlert) + localAlerts.value
 
         viewModelScope.launch {
             localRepository.addPostedProduct(newProduct)
@@ -1053,6 +1223,9 @@ class UgashopViewModel(
                     registeredAccount = uiState.value.auth.registeredAccount ?: localAccount,
                     isSignedIn = isSignedInSession,
                     isGuest = isGuestMode,
+                    sellerStatus = SellerVerificationStatus.APPROVED,
+                    sellerSelfieUri = selfieUri,
+                    sellerOwnerKey = currentOwnerKey,
                 ),
             )
             if (currentUserId != null && firestoreRepository != null && connectivityMonitor.checkCurrentConnectivity()) {
@@ -1093,31 +1266,41 @@ class UgashopViewModel(
         }
     }
 
+    /**
+     * Immediately verifies & activates the seller account upon valid completion of all 4 steps
+     * (no admin review queue). Keeps the seller logged in and verified across app restarts.
+     */
     fun submitSellerApplication(application: SellerApplication) {
-        val cleanApp = application.copy(
+        val verifiedApp = application.copy(
             id = "app_user_current",
-            status = SellerVerificationStatus.PENDING_REVIEW,
-            submittedAtLabel = "Just now",
+            status = SellerVerificationStatus.APPROVED,
+            submittedAtLabel = "Verified",
             isCurrentUser = true,
         )
-        val withoutOldUser = adminApplications.value.filterNot { it.isCurrentUser }
-        adminApplications.value = listOf(cleanApp) + withoutOldUser
-        sellerStatus.value = SellerVerificationStatus.PENDING_REVIEW
+        currentApplicationOverride.value = verifiedApp
+        sellerStatusOverride.value = SellerVerificationStatus.APPROVED
+
+        val verifiedAlert = NotificationAlert(
+            id = "seller_verified_${System.currentTimeMillis()}",
+            title = "Verified Seller Activated!",
+            message = "${verifiedApp.shopName} is verified. You can now post products with Camera or Upload.",
+            timeAgo = "Just now",
+            isUnread = true,
+        )
+        localAlerts.value = listOf(verifiedAlert) + localAlerts.value
 
         viewModelScope.launch {
             val current = uiState.value.userProfile
             val updated = current.copy(
-                buyerName = cleanApp.nationalIdFullName,
-                shopName = cleanApp.shopName,
-                whatsappNumber = "+256 ${cleanApp.phoneNumber}",
+                buyerName = verifiedApp.nationalIdFullName,
+                shopName = verifiedApp.shopName,
+                whatsappNumber = "+256 ${verifiedApp.phoneNumber}",
+                sellerAvatarUri = verifiedApp.selfiePhotoUri ?: current.sellerAvatarUri,
             )
-            localRepository.saveUserProfile(
+            localRepository.saveSellerVerification(
                 profile = updated,
-                authSnapshot = AuthPrefsSnapshot(
-                    registeredAccount = uiState.value.auth.registeredAccount ?: localAccount,
-                    isSignedIn = isSignedInSession,
-                    isGuest = isGuestMode,
-                ),
+                application = verifiedApp,
+                ownerKey = currentOwnerKey,
             )
             if (currentUserId != null && firestoreRepository != null && connectivityMonitor.checkCurrentConnectivity()) {
                 firestoreRepository.upsertUserProfile(updated)
@@ -1125,26 +1308,8 @@ class UgashopViewModel(
         }
     }
 
-    fun approveSellerApplication(applicationId: String) {
-        adminApplications.value = adminApplications.value.map { app ->
-            if (app.id == applicationId) {
-                if (app.isCurrentUser) sellerStatus.value = SellerVerificationStatus.APPROVED
-                app.copy(status = SellerVerificationStatus.APPROVED)
-            } else app
-        }
-    }
-
-    fun rejectSellerApplication(applicationId: String) {
-        adminApplications.value = adminApplications.value.map { app ->
-            if (app.id == applicationId) {
-                if (app.isCurrentUser) sellerStatus.value = SellerVerificationStatus.REJECTED
-                app.copy(status = SellerVerificationStatus.REJECTED)
-            } else app
-        }
-    }
-
     fun resetVerificationForResubmit() {
-        sellerStatus.value = SellerVerificationStatus.UNVERIFIED
+        sellerStatusOverride.value = SellerVerificationStatus.UNVERIFIED
     }
 
     fun findProductById(productId: String): Product? {
@@ -1156,106 +1321,51 @@ class UgashopViewModel(
         if (!uiState.value.isOnline) return emptyList()
         val all = uiState.value.allProducts
         val sameKey = all.filter { it.id != product.id && it.compareKey == product.compareKey }
-            .sortedBy { it.priceUgx }
+            .sortedWith(compareBy<Product> { it.distanceKm }.thenBy { it.priceUgx })
         val sameCat = all.filter {
             it.id != product.id && it.compareKey != product.compareKey && it.category == product.category
-        }.sortedBy { it.priceUgx }
+        }.sortedWith(compareBy<Product> { it.distanceKm }.thenBy { it.priceUgx })
         return (sameKey + sameCat).take(6)
     }
 
     companion object {
         private const val TAG = "UgashopVM"
 
-        private fun initialMockSellerApplications(): List<SellerApplication> = listOf(
-            SellerApplication(
-                id = "app_mock_1",
-                shopName = "Namirembe Digital Hub",
-                district = "Kampala",
-                town = "Namirembe",
-                streetAddress = "Mengo Plaza, Shop 14",
-                gpsPinLabel = "0.3121° N, 32.5612° E",
-                shopFrontPhotoUri = "sample_shop",
-                idFrontPhotoUri = "sample_id_front",
-                idBackPhotoUri = "sample_id_back",
-                nationalIdFullName = "MUGISHA BRIAN",
-                nin = "CM92015108452K",
-                dateOfBirth = "14/05/1992",
-                carrier = MobileMoneyCarrier.MTN,
-                phoneNumber = "772345678",
-                mobileMoneyName = "Mugisha Brian",
-                selfiePhotoUri = "sample_selfie",
-                status = SellerVerificationStatus.PENDING_REVIEW,
-                submittedAtLabel = "25m ago",
-            ),
-            SellerApplication(
-                id = "app_mock_2",
-                shopName = "Owino Smart Styles",
-                district = "Kampala",
-                town = "Owino",
-                streetAddress = "St. Balikuddembe Stall B22",
-                gpsPinLabel = "0.3088° N, 32.5738° E",
-                shopFrontPhotoUri = "sample_shop",
-                idFrontPhotoUri = "sample_id_front",
-                idBackPhotoUri = "sample_id_back",
-                nationalIdFullName = "NAMUKASA GRACE",
-                nin = "CF94088102311A",
-                dateOfBirth = "03/11/1994",
-                carrier = MobileMoneyCarrier.AIRTEL,
-                phoneNumber = "752998811",
-                mobileMoneyName = "Namukasa Grace",
-                selfiePhotoUri = "sample_selfie",
-                status = SellerVerificationStatus.PENDING_REVIEW,
-                submittedAtLabel = "2h ago",
-            ),
-            SellerApplication(
-                id = "app_mock_3",
-                shopName = "TechHub UG",
-                district = "Kampala",
-                town = "Kikuubo",
-                streetAddress = "Nabugabo House, Rm 12",
-                gpsPinLabel = "0.3133° N, 32.5815° E",
-                shopFrontPhotoUri = "sample_shop",
-                idFrontPhotoUri = "sample_id_front",
-                idBackPhotoUri = "sample_id_back",
-                nationalIdFullName = "SSEKITO ALEX",
-                nin = "CM89044100921E",
-                dateOfBirth = "22/08/1989",
-                carrier = MobileMoneyCarrier.MTN,
-                phoneNumber = "772410885",
-                mobileMoneyName = "Ssekito Alex",
-                selfiePhotoUri = "sample_selfie",
-                status = SellerVerificationStatus.APPROVED,
-                submittedAtLabel = "2d ago",
-            ),
-        )
-
-        private fun initialMockChats(): List<ChatThread> = listOf(
-            ChatThread(
-                id = "chat_1",
-                shopName = "TechHub UG",
-                locationArea = "Kikuubo, Kampala",
-                isVerified = true,
-                productName = "Samsung Galaxy A15 5G (128GB)",
-                productPriceUgx = 520_000,
-                whatsappNumber = "256772410885",
-                messages = listOf(
-                    ChatMessage("c1m1", "Hello! Is the Samsung Galaxy A15 still UGX 520,000?", true, "10:15 AM"),
-                    ChatMessage("c1m2", "Yes! Brand new sealed box at Nabugabo House Rm 12, Kikuubo.", false, "10:16 AM"),
+        private fun initialMockChats(): List<ChatThread> {
+            val samsung = UgandaMockData.initialProducts.firstOrNull { it.shopName == "TechHub UG" }
+            val nike = UgandaMockData.initialProducts.firstOrNull { it.shopName == "Kampala Kicks" }
+            return listOf(
+                ChatThread(
+                    id = "chat_1",
+                    shopName = "TechHub UG",
+                    locationArea = "Kikuubo, Kampala",
+                    isVerified = true,
+                    productName = samsung?.name ?: "Samsung Galaxy A15 5G (128GB)",
+                    productPriceUgx = samsung?.priceUgx ?: 520_000,
+                    whatsappNumber = "256772410885",
+                    messages = listOf(
+                        ChatMessage("c1m1", "Hello! Is the Samsung Galaxy A15 still UGX 520,000?", true, "10:15 AM"),
+                        ChatMessage("c1m2", "Yes! Brand new sealed box at Nabugabo House Rm 12, Kikuubo.", false, "10:16 AM"),
+                    ),
+                    sellerAvatarUri = samsung?.sellerAvatarUri,
+                    productImageUrl = samsung?.imageUrls?.firstOrNull(),
                 ),
-            ),
-            ChatThread(
-                id = "chat_2",
-                shopName = "Kampala Kicks",
-                locationArea = "Owino, Kampala",
-                isVerified = true,
-                productName = "Nike Air Force 1 Low White",
-                productPriceUgx = 95_000,
-                whatsappNumber = "256789112450",
-                messages = listOf(
-                    ChatMessage("c2m1", "Do you have size 42 in Triple White?", true, "Yesterday"),
-                    ChatMessage("c2m2", "Yes size 42 is ready! We can send via boda.", false, "Yesterday"),
+                ChatThread(
+                    id = "chat_2",
+                    shopName = "Kampala Kicks",
+                    locationArea = "Owino, Kampala",
+                    isVerified = true,
+                    productName = nike?.name ?: "Nike Air Force 1 Low White",
+                    productPriceUgx = nike?.priceUgx ?: 95_000,
+                    whatsappNumber = "256789112450",
+                    messages = listOf(
+                        ChatMessage("c2m1", "Do you have size 42 in Triple White?", true, "Yesterday"),
+                        ChatMessage("c2m2", "Yes size 42 is ready! We can send via boda.", false, "Yesterday"),
+                    ),
+                    sellerAvatarUri = nike?.sellerAvatarUri,
+                    productImageUrl = nike?.imageUrls?.firstOrNull(),
                 ),
-            ),
-        )
+            )
+        }
     }
 }

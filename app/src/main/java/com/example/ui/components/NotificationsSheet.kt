@@ -88,12 +88,12 @@ fun NotificationsSheet(
             ) {
                 Column {
                     Text(
-                        text = "Nearby Deal Alerts",
+                        text = "Latest & Liked Item Alerts",
                         style = MaterialTheme.typography.titleLarge,
                         color = UgashopInk,
                     )
                     Text(
-                        text = "Alerts for liked items near your destination",
+                        text = "Newest seller additions, ever-liked items & nearby arrivals",
                         style = MaterialTheme.typography.bodySmall,
                         color = UgashopMuted,
                     )

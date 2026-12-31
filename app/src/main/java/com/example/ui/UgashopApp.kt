@@ -59,13 +59,11 @@ import com.example.ui.components.LocationDropdownOverlay
 import com.example.ui.components.NotificationsSheet
 import com.example.ui.components.UgashopBottomNavBar
 import com.example.ui.screens.AccountScreen
-import com.example.ui.screens.AdminReviewScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CartScreen
 import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.HomeScreen
-import com.example.ui.screens.PendingReviewScreen
 import com.example.ui.screens.PostItemScreen
 import com.example.ui.screens.ProductDetailsScreen
 import com.example.ui.screens.SearchResultsScreen
@@ -100,8 +98,6 @@ object UgashopRoutes {
     const val CHAT = "chat"
     const val ACCOUNT = "account"
     const val SELLER_VERIFICATION = "seller_verification"
-    const val PENDING_REVIEW = "pending_review"
-    const val ADMIN_REVIEW = "admin_review"
 
     fun details(productId: String): String = "details/${Uri.encode(productId)}"
 }
@@ -142,6 +138,7 @@ fun UgashopApp(
 
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var isGuestSession by rememberSaveable { mutableStateOf(false) }
+    var isLoggingOut by remember { mutableStateOf(false) }
     var authNotice by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -163,14 +160,35 @@ fun UgashopApp(
         }
     }
 
-    LaunchedEffect(currentUser) {
-        if (currentUser != null) {
+    LaunchedEffect(currentUser, authPrefs.isLoaded, isLoggingOut) {
+        if (currentUser != null && authPrefs.isLoaded && !isLoggingOut) {
             isGuestSession = false
             authNotice = null
+            val googleEmail = currentUser?.email.orEmpty()
+            val googleName = currentUser?.displayName.orEmpty().ifBlank { storedProfile.buyerName }
+            val currentSaved = authPrefs.registeredAccount
+            if (!authPrefs.isSignedIn || currentSaved?.provider != AuthProvider.GOOGLE || !currentSaved.email.equals(googleEmail, ignoreCase = true)) {
+                val googleAccount = RegisteredAccount(
+                    fullName = googleName,
+                    phone = currentSaved?.phone.orEmpty(),
+                    email = googleEmail,
+                    password = "",
+                    provider = AuthProvider.GOOGLE,
+                )
+                localRepository.saveUserProfile(
+                    profile = storedProfile.copy(buyerName = googleName),
+                    authSnapshot = AuthPrefsSnapshot(
+                        registeredAccount = googleAccount,
+                        isSignedIn = true,
+                        isGuest = false,
+                    ),
+                )
+            }
         }
     }
 
-    val isLocalSignedIn = authPrefs.isSignedIn && authPrefs.registeredAccount != null
+    val isReady = !showSplash && authPrefs.isLoaded
+    val isLocalSignedIn = authPrefs.isLoaded && authPrefs.isSignedIn && authPrefs.registeredAccount != null
     val isSessionActive = currentUser != null || isLocalSignedIn || isGuestSession
 
     Box(
@@ -185,7 +203,7 @@ fun UgashopApp(
                 .fillMaxSize(),
         ) {
             AnimatedVisibility(
-                visible = !showSplash && !isSessionActive,
+                visible = isReady && !isSessionActive,
                 enter = fadeIn(animationSpec = tween(durationMillis = 400)),
                 exit = fadeOut(animationSpec = tween(durationMillis = 300)),
             ) {
@@ -206,6 +224,9 @@ fun UgashopApp(
                             password = password,
                             provider = AuthProvider.PHONE,
                         )
+                        val newOwnerKey = "phone_$phone"
+                        val isNewDifferentOwner = authPrefs.sellerOwnerKey.isNotBlank() &&
+                            authPrefs.sellerOwnerKey != newOwnerKey
                         isGuestSession = false
                         authNotice = null
                         coroutineScope.launch {
@@ -219,6 +240,8 @@ fun UgashopApp(
                                     isSignedIn = true,
                                     isGuest = false,
                                 ),
+                                overrideSellerOwnerKey = newOwnerKey,
+                                resetSellerDetails = isNewDifferentOwner,
                             )
                         }
                     },
@@ -250,7 +273,7 @@ fun UgashopApp(
             }
 
             AnimatedVisibility(
-                visible = !showSplash && isSessionActive,
+                visible = isReady && isSessionActive,
                 enter = fadeIn(animationSpec = tween(durationMillis = 450)),
                 exit = fadeOut(animationSpec = tween(durationMillis = 300)),
             ) {
@@ -270,6 +293,7 @@ fun UgashopApp(
                             isGuestSession = false
                         },
                         onLogout = {
+                            isLoggingOut = true
                             isGuestSession = false
                             authNotice = null
                             coroutineScope.launch {
@@ -285,6 +309,9 @@ fun UgashopApp(
                             GoogleAuthHelper.signOut(
                                 credentialManager = credentialManager,
                                 scope = coroutineScope,
+                                onSignOutComplete = {
+                                    isLoggingOut = false
+                                },
                             )
                         },
                     )
@@ -292,7 +319,7 @@ fun UgashopApp(
             }
 
             AnimatedVisibility(
-                visible = showSplash,
+                visible = !isReady,
                 enter = fadeIn(animationSpec = tween(durationMillis = 150)),
                 exit = fadeOut(animationSpec = tween(durationMillis = 450)),
             ) {
@@ -458,9 +485,7 @@ private fun UgashopMarketplaceSession(
         currentRoute == UgashopRoutes.SELL -> BottomTab.SELL
         currentRoute == UgashopRoutes.CHAT -> BottomTab.CHAT
         currentRoute == UgashopRoutes.ACCOUNT ||
-            currentRoute == UgashopRoutes.SELLER_VERIFICATION ||
-            currentRoute == UgashopRoutes.PENDING_REVIEW ||
-            currentRoute == UgashopRoutes.ADMIN_REVIEW -> BottomTab.PROFILE
+            currentRoute == UgashopRoutes.SELLER_VERIFICATION -> BottomTab.PROFILE
         else -> BottomTab.HOME
     }
 
@@ -668,7 +693,9 @@ private fun UgashopMarketplaceSession(
                         )
                     } else {
                         when (uiState.sellerStatus) {
-                            SellerVerificationStatus.APPROVED -> {
+                            SellerVerificationStatus.APPROVED,
+                            SellerVerificationStatus.PENDING_REVIEW,
+                            -> {
                                 PostItemScreen(
                                     userProfile = uiState.userProfile,
                                     onBack = { navigateTopTab(BottomTab.HOME) },
@@ -689,16 +716,6 @@ private fun UgashopMarketplaceSession(
                                         coroutineScope.launch {
                                             snackbarHostState.showSnackbar("Posted \"$name\" on Ugashop!")
                                         }
-                                    },
-                                )
-                            }
-
-                            SellerVerificationStatus.PENDING_REVIEW -> {
-                                PendingReviewScreen(
-                                    application = uiState.currentUserApplication,
-                                    onGoHome = { navigateTopTab(BottomTab.HOME) },
-                                    onOpenAdminReview = {
-                                        navController.navigate(UgashopRoutes.ADMIN_REVIEW)
                                     },
                                 )
                             }
@@ -760,6 +777,13 @@ private fun UgashopMarketplaceSession(
                                 viewModel.sendChatMessage(threadId, text)
                             }
                         },
+                        onSendVoiceNote = { threadId, audioUri, durationSec ->
+                            if (uiState.auth.isGuest) {
+                                onPromptSignUp("Sign in or create an account to send voice notes to sellers.")
+                            } else {
+                                viewModel.sendVoiceNote(threadId, audioUri, durationSec)
+                            }
+                        },
                     )
                 }
 
@@ -774,7 +798,7 @@ private fun UgashopMarketplaceSession(
                         onPostNewClick = { navigateTopTab(BottomTab.SELL) },
                         onBecomeSellerClick = {
                             if (uiState.auth.isGuest) {
-                                onPromptSignUp("Sign in or create an account to apply for Seller Verification.")
+                                onPromptSignUp("Sign in or create an account to become a verified seller.")
                             } else {
                                 if (uiState.sellerStatus == SellerVerificationStatus.REJECTED) {
                                     viewModel.resetVerificationForResubmit()
@@ -782,14 +806,8 @@ private fun UgashopMarketplaceSession(
                                 navController.navigate(UgashopRoutes.SELLER_VERIFICATION)
                             }
                         },
-                        onOpenPendingReview = {
-                            navController.navigate(UgashopRoutes.PENDING_REVIEW)
-                        },
-                        onOpenAdminReview = {
-                            navController.navigate(UgashopRoutes.ADMIN_REVIEW)
-                        },
                         onGuestSignUpClick = {
-                            onPromptSignUp("Sign in with Google to sync your liked items and alerts across Uganda.")
+                            onPromptSignUp("Sign in with Google or Phone to sync your liked items and alerts across Uganda.")
                         },
                         onLogoutClick = onLogout,
                         onUpdateProfile = { buyer, shop, phone, notif ->
@@ -809,37 +827,11 @@ private fun UgashopMarketplaceSession(
                         onBackExit = { navController.popBackStack() },
                         onSubmitForReview = { app ->
                             viewModel.submitSellerApplication(app)
-                            navController.navigate(UgashopRoutes.PENDING_REVIEW) {
+                            navController.navigate(UgashopRoutes.SELL) {
                                 popUpTo(UgashopRoutes.SELLER_VERIFICATION) { inclusive = true }
                             }
-                        },
-                    )
-                }
-
-                composable(UgashopRoutes.PENDING_REVIEW) {
-                    PendingReviewScreen(
-                        application = uiState.currentUserApplication,
-                        onGoHome = { navigateTopTab(BottomTab.HOME) },
-                        onOpenAdminReview = {
-                            navController.navigate(UgashopRoutes.ADMIN_REVIEW)
-                        },
-                    )
-                }
-
-                composable(UgashopRoutes.ADMIN_REVIEW) {
-                    AdminReviewScreen(
-                        applications = uiState.adminApplications,
-                        onBack = { navController.popBackStack() },
-                        onApprove = { appId ->
-                            viewModel.approveSellerApplication(appId)
                             coroutineScope.launch {
-                                snackbarHostState.showSnackbar("Seller approved! Verified badge activated.")
-                            }
-                        },
-                        onReject = { appId ->
-                            viewModel.rejectSellerApplication(appId)
-                            coroutineScope.launch {
-                                snackbarHostState.showSnackbar("Seller application rejected.")
+                                snackbarHostState.showSnackbar("Verified Seller activated! You can now add products.")
                             }
                         },
                     )

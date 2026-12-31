@@ -545,7 +545,7 @@ private fun SearchResultCard(
                         modifier = Modifier.size(13.dp),
                     )
                     Text(
-                        text = "${product.city} • ${product.locationArea} • ${String.format("%.1f", product.distanceKm)} km",
+                        text = "${product.city} • ${product.locationArea} • ~${String.format("%.1f", product.distanceKm)} km",
                         style = MaterialTheme.typography.bodySmall,
                         color = UgashopMuted,
                         maxLines = 1,

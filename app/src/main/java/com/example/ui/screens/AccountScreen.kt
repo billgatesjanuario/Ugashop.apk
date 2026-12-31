@@ -102,8 +102,6 @@ fun AccountScreen(
     onToggleFavorite: (String) -> Unit,
     onPostNewClick: () -> Unit,
     onBecomeSellerClick: () -> Unit,
-    onOpenPendingReview: () -> Unit,
-    onOpenAdminReview: () -> Unit,
     onGuestSignUpClick: () -> Unit,
     onLogoutClick: () -> Unit,
     onUpdateProfile: (buyerName: String, shopName: String, whatsapp: String, notifications: Boolean) -> Unit,
@@ -113,9 +111,6 @@ fun AccountScreen(
         uiState.allProducts.filter { it.isUserPosted }
     }
     val savedItems = uiState.offlineLikedProducts
-    val pendingAdminCount = remember(uiState.adminApplications) {
-        uiState.adminApplications.count { it.status == SellerVerificationStatus.PENDING_REVIEW }
-    }
     var selectedTab by remember { mutableIntStateOf(uiState.requestedAccountTab ?: 0) }
     var showEditDialog by remember { mutableStateOf(false) }
 
@@ -254,15 +249,19 @@ fun AccountScreen(
                                 .padding(16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val profileAvatarModel: Any = uiState.userProfile.sellerAvatarUri
+                                ?: uiState.currentUserApplication?.selfiePhotoUri
+                                ?: R.drawable.img_seller_avatar
                             AsyncImage(
-                                model = R.drawable.img_seller_avatar,
+                                model = profileAvatarModel,
                                 contentDescription = uiState.userProfile.buyerName,
                                 placeholder = avatarPreview,
                                 error = avatarPreview,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(58.dp)
-                                    .clip(CircleShape),
+                                    .clip(CircleShape)
+                                    .testTag("profile_seller_avatar"),
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(
@@ -399,57 +398,11 @@ fun AccountScreen(
                         }
                     }
 
-                    SellerVerificationStatus.PENDING_REVIEW -> {
-                        Surface(
-                            onClick = onOpenPendingReview,
-                            shape = RoundedCornerShape(18.dp),
-                            color = UgashopPeachSoft,
-                            border = BorderStroke(1.dp, UgashopOrange.copy(alpha = 0.35f)),
-                            modifier = Modifier.testTag("account_pending_review_card"),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(UgashopPeach),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Schedule,
-                                        contentDescription = null,
-                                        tint = UgashopOrange,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Seller Verification: Pending Review",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = UgashopOrangeDark,
-                                    )
-                                    Text(
-                                        text = "Posting is locked until your application is approved.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = UgashopMuted,
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = UgashopOrange,
-                                )
-                            }
-                        }
-                    }
-
+                    SellerVerificationStatus.PENDING_REVIEW,
                     SellerVerificationStatus.APPROVED -> {
+                        val verifiedFaceModel: Any = uiState.userProfile.sellerAvatarUri
+                            ?: uiState.currentUserApplication?.selfiePhotoUri
+                            ?: R.drawable.img_seller_avatar
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = Color(0xFFECFDF5),
@@ -460,13 +413,24 @@ fun AccountScreen(
                                     .fillMaxWidth()
                                     .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                AsyncImage(
+                                    model = verifiedFaceModel,
+                                    contentDescription = "Registered Seller Face",
+                                    placeholder = avatarPreview,
+                                    error = avatarPreview,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(CircleShape)
+                                        .testTag("verified_seller_face_image"),
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     VerifiedSellerBadge()
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Your shop is approved to post unlimited items.",
+                                        text = "Verified shop! Add products via Camera or Upload.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = UgashopInk,
                                     )
@@ -475,7 +439,9 @@ fun AccountScreen(
                                     onClick = onPostNewClick,
                                     shape = RoundedCornerShape(50),
                                     colors = ButtonDefaults.buttonColors(containerColor = UgashopOrange),
-                                    modifier = Modifier.height(48.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("account_post_item_button"),
                                 ) {
                                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
@@ -483,71 +449,6 @@ fun AccountScreen(
                                 }
                             }
                         }
-                    }
-                }
-            }
-
-            // Admin Seller Approvals Entry Card
-            item {
-                Surface(
-                    onClick = onOpenAdminReview,
-                    shape = RoundedCornerShape(16.dp),
-                    color = UgashopSurface,
-                    border = BorderStroke(1.dp, UgashopBorder),
-                    modifier = Modifier.testTag("open_admin_review_button"),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(UgashopSurfaceVariant),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.AdminPanelSettings,
-                                contentDescription = null,
-                                tint = UgashopInk,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Admin View: Seller Approvals",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = UgashopInk,
-                            )
-                            Text(
-                                text = "Approve or reject seller applications",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = UgashopMuted,
-                            )
-                        }
-                        if (pendingAdminCount > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = UgashopOrange,
-                            ) {
-                                Text(
-                                    text = "$pendingAdminCount",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = UgashopMuted,
-                        )
                     }
                 }
             }

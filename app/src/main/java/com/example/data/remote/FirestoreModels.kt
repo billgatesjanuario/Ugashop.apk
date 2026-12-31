@@ -72,6 +72,7 @@ data class CloudListing(
             isUserPosted = currentUserId != null && sellerId == currentUserId,
             latitude = latitude,
             longitude = longitude,
+            ownerId = sellerId,
         )
     }
 

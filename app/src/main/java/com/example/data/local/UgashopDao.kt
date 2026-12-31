@@ -14,6 +14,9 @@ interface UgashopDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPostedProduct(product: PostedProductEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPostedProducts(products: List<PostedProductEntity>)
+
     @Query("DELETE FROM posted_products WHERE id = :productId")
     suspend fun deletePostedProduct(productId: String)
 
@@ -40,6 +43,9 @@ interface UgashopDao {
 
     @Query("SELECT * FROM user_prefs WHERE id = 1")
     fun observeUserPrefs(): Flow<UserPrefsEntity?>
+
+    @Query("SELECT * FROM user_prefs WHERE id = 1")
+    suspend fun getUserPrefsOnce(): UserPrefsEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveUserPrefs(prefs: UserPrefsEntity)

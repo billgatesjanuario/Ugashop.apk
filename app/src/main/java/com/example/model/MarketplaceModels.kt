@@ -36,6 +36,8 @@ data class Product(
     val isUserPosted: Boolean = false,
     val latitude: Double = 0.3136,
     val longitude: Double = 32.5811,
+    val ownerId: String = "",
+    val sellerAvatarUri: String? = null,
 )
 
 data class CategoryInfo(
@@ -66,6 +68,7 @@ data class UserProfile(
     val buyerName: String = "Januario Kato",
     val notificationsEnabled: Boolean = true,
     val currentCity: String = "Kampala",
+    val sellerAvatarUri: String? = null,
 )
 
 data class NotificationAlert(
@@ -152,6 +155,8 @@ data class ChatMessage(
     val text: String,
     val isFromMe: Boolean,
     val timeLabel: String,
+    val audioUri: String? = null,
+    val audioDurationSec: Int = 0,
 )
 
 data class ChatThread(
@@ -163,4 +168,6 @@ data class ChatThread(
     val productPriceUgx: Long,
     val whatsappNumber: String,
     val messages: List<ChatMessage>,
+    val sellerAvatarUri: String? = null,
+    val productImageUrl: String? = null,
 )

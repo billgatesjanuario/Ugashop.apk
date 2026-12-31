@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,18 +33,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Upload
@@ -75,10 +74,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -87,12 +94,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.util.DeviceLocationHelper
-import com.example.util.LocationLookupResult
-import kotlinx.coroutines.launch
+import coil.compose.AsyncImage
 import com.example.model.MobileMoneyCarrier
 import com.example.model.SellerApplication
 import com.example.model.SellerVerificationStatus
+import com.example.ui.components.AirtelMoneyIcon
+import com.example.ui.components.MtnMomoIcon
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.LowestPriceBg
 import com.example.ui.theme.LowestPriceGreen
@@ -106,6 +113,21 @@ import com.example.ui.theme.UgashopPeach
 import com.example.ui.theme.UgashopPeachSoft
 import com.example.ui.theme.UgashopSurface
 import com.example.ui.theme.UgashopSurfaceVariant
+import com.example.util.CameraCaptureHelper
+import com.example.util.DeviceLocationHelper
+import com.example.util.IdScanResult
+import com.example.util.LocationLookupResult
+import com.example.util.NationalIdScanner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private enum class VerificationCameraTarget {
+    SHOP_FRONT,
+    ID_FRONT,
+    ID_BACK,
+    SELFIE,
+}
 
 private val ugandaDistricts = listOf(
     "Kampala",
@@ -155,9 +177,9 @@ fun SellerVerificationScreen(
     var districtExpanded by remember { mutableStateOf(false) }
     var town by remember { mutableStateOf(existingApplication?.town ?: "") }
     var streetAddress by remember { mutableStateOf(existingApplication?.streetAddress ?: "") }
-    var gpsPinned by remember { mutableStateOf(existingApplication?.gpsPinLabel != null) }
+    var gpsPinned by remember { mutableStateOf(existingApplication?.gpsPinLabel?.isNotBlank() == true) }
     var gpsPinLabel by remember {
-        mutableStateOf(existingApplication?.gpsPinLabel ?: "0.3133° N, 32.5815° E")
+        mutableStateOf(existingApplication?.gpsPinLabel?.takeIf { it.isNotBlank() } ?: "0.3133° N, 32.5815° E")
     }
     var isPinningGps by remember { mutableStateOf(false) }
     var gpsErrorMsg by remember { mutableStateOf<String?>(null) }
@@ -217,39 +239,164 @@ fun SellerVerificationScreen(
         }
     }
 
-    // Step 2: National ID
+    // Step 2: National ID + OCR Scanner
     var idFrontUri by remember { mutableStateOf(existingApplication?.idFrontPhotoUri) }
     var idBackUri by remember { mutableStateOf(existingApplication?.idBackPhotoUri) }
+    var idFrontScan by remember { mutableStateOf<IdScanResult?>(null) }
+    var idBackScan by remember { mutableStateOf<IdScanResult?>(null) }
+    var isScanningId by remember { mutableStateOf(false) }
     var fullName by remember { mutableStateOf(existingApplication?.nationalIdFullName ?: defaultFullName) }
     var nin by remember { mutableStateOf(existingApplication?.nin ?: "") }
     var dateOfBirth by remember { mutableStateOf(existingApplication?.dateOfBirth ?: "") }
 
-    // Step 3: Phone Verification (Mobile Money)
+    // Step 3: Phone Verification (Mobile Money + OTP auto-advance)
     var carrier by remember { mutableStateOf(existingApplication?.carrier ?: MobileMoneyCarrier.MTN) }
     var phoneNumber by remember { mutableStateOf(existingApplication?.phoneNumber ?: "772345678") }
     var mobileMoneyName by remember { mutableStateOf(existingApplication?.mobileMoneyName ?: "") }
     var otpSent by remember { mutableStateOf(false) }
     val otpDigits = remember { mutableStateListOf("", "", "", "") }
+    val otpFocusRequesters = remember { List(4) { FocusRequester() } }
 
     // Step 4: Selfie
     var selfieUri by remember { mutableStateOf(existingApplication?.selfiePhotoUri) }
 
-    // Photo pickers (zero-permission Android Photo Picker)
+    fun handleScannedId(isFront: Boolean, persistedUri: String) {
+        coroutineScope.launch {
+            isScanningId = true
+            stepError = null
+            val scanResult = NationalIdScanner.scanIdDocument(context, persistedUri)
+            isScanningId = false
+            if (isFront) {
+                idFrontUri = persistedUri
+                idFrontScan = scanResult
+            } else {
+                idBackUri = persistedUri
+                idBackScan = scanResult
+            }
+            if (nin.isBlank() && !scanResult.extractedNin.isNullOrBlank()) {
+                nin = scanResult.extractedNin
+            }
+            if (dateOfBirth.isBlank() && !scanResult.extractedDob.isNullOrBlank()) {
+                dateOfBirth = scanResult.extractedDob
+            }
+            if (fullName.isBlank() && !scanResult.extractedName.isNullOrBlank()) {
+                fullName = scanResult.extractedName
+            }
+            if (!scanResult.looksReadable) {
+                stepError = scanResult.scanStatusMessage
+            }
+        }
+    }
+
+    // Unified Camera Capture + Permission handling
+    var pendingCameraTarget by remember { mutableStateOf<VerificationCameraTarget?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    val cameraCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = pendingCameraUri
+        val target = pendingCameraTarget
+        pendingCameraUri = null
+        pendingCameraTarget = null
+        if (success && uri != null && target != null) {
+            coroutineScope.launch {
+                val savedUri = withContext(Dispatchers.IO) {
+                    CameraCaptureHelper.persistImageUri(context, uri, target.name.lowercase())
+                }
+                when (target) {
+                    VerificationCameraTarget.SHOP_FRONT -> shopFrontPhotoUri = savedUri
+                    VerificationCameraTarget.ID_FRONT -> handleScannedId(isFront = true, persistedUri = savedUri)
+                    VerificationCameraTarget.ID_BACK -> handleScannedId(isFront = false, persistedUri = savedUri)
+                    VerificationCameraTarget.SELFIE -> selfieUri = savedUri
+                }
+            }
+        }
+    }
+
+    fun startCameraFor(target: VerificationCameraTarget) {
+        val outputUri = CameraCaptureHelper.createCameraOutputUri(context, target.name.lowercase())
+        if (outputUri == null) {
+            stepError = "Could not open camera storage. Try uploading a photo instead."
+            return
+        }
+        pendingCameraTarget = target
+        pendingCameraUri = outputUri
+        cameraCaptureLauncher.launch(outputUri)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val target = pendingCameraTarget
+        if (granted && target != null) {
+            startCameraFor(target)
+        } else {
+            pendingCameraTarget = null
+            stepError = "Camera permission is required to scan documents or take a selfie. You can also upload a photo."
+        }
+    }
+
+    fun requestCameraFor(target: VerificationCameraTarget) {
+        stepError = null
+        if (CameraCaptureHelper.hasCameraPermission(context)) {
+            startCameraFor(target)
+        } else {
+            pendingCameraTarget = target
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    // Zero-permission Photo Pickers
     val shopPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> if (uri != null) shopFrontPhotoUri = uri.toString() }
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                shopFrontPhotoUri = withContext(Dispatchers.IO) {
+                    CameraCaptureHelper.persistImageUri(context, uri, "shop_front")
+                }
+            }
+        }
+    }
 
     val idFrontPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> if (uri != null) idFrontUri = uri.toString() }
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    CameraCaptureHelper.persistImageUri(context, uri, "id_front")
+                }
+                handleScannedId(isFront = true, persistedUri = saved)
+            }
+        }
+    }
 
     val idBackPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> if (uri != null) idBackUri = uri.toString() }
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    CameraCaptureHelper.persistImageUri(context, uri, "id_back")
+                }
+                handleScannedId(isFront = false, persistedUri = saved)
+            }
+        }
+    }
 
     val selfiePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> if (uri != null) selfieUri = uri.toString() }
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                selfieUri = withContext(Dispatchers.IO) {
+                    CameraCaptureHelper.persistImageUri(context, uri, "seller_selfie")
+                }
+            }
+        }
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = UgashopOrange,
@@ -265,8 +412,15 @@ fun SellerVerificationScreen(
         val momoNorm = mobileMoneyName.trim().replace(Regex("\\s+"), " ")
         idNorm.isNotEmpty() && momoNorm.isNotEmpty() && idNorm.equals(momoNorm, ignoreCase = true)
     }
-
     val nameMismatchError = mobileMoneyName.isNotBlank() && !namesMatch
+
+    val carrierPrefixError = remember(carrier, phoneNumber) {
+        if (phoneNumber.filter { it.isDigit() }.length >= 2) {
+            NationalIdScanner.validateMobileMoneyCarrier(carrier, phoneNumber)
+        } else {
+            null
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -274,7 +428,7 @@ fun SellerVerificationScreen(
             .background(UgashopCreamBg)
             .windowInsetsPadding(WindowInsets.statusBars),
     ) {
-        // Top Header matching mockup
+        // Top Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -319,7 +473,7 @@ fun SellerVerificationScreen(
             }
         }
 
-        // Title + Step X of 4 Pill + 4-Step Progress Bar
+        // Title + Step Badge + Progress Bar
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -354,12 +508,11 @@ fun SellerVerificationScreen(
             }
 
             Text(
-                text = "Verification helps build trust with buyers and keeps Ugashop safe.",
+                text = "Instant seller verification builds trust with buyers across Uganda.",
                 style = MaterialTheme.typography.bodySmall,
                 color = UgashopMuted,
             )
 
-            // 4-step visual progress bar
             val stepLabels = listOf("Location", "National ID", "Phone", "Selfie")
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -396,7 +549,6 @@ fun SellerVerificationScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Scrollable Step Content
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -495,7 +647,6 @@ fun SellerVerificationScreen(
                                 )
                             }
 
-                            // Interactive Map Placeholder + "Pin my shop location" GPS button
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.dp, if (gpsPinned) UgashopOrange else UgashopBorder),
@@ -542,7 +693,6 @@ fun SellerVerificationScreen(
                                             .size(38.dp),
                                     )
 
-                                    // Top-right "Pin my shop location" GPS button
                                     Surface(
                                         onClick = { requestOrPinShopLocation() },
                                         shape = RoundedCornerShape(10.dp),
@@ -585,7 +735,6 @@ fun SellerVerificationScreen(
                                         }
                                     }
 
-                                    // Bottom-left coordinate badge
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
                                         color = UgashopSurface,
@@ -655,66 +804,142 @@ fun SellerVerificationScreen(
                                 }
                             }
 
-                            // Upload Shop Front Photo
                             UploadBoxCard(
                                 title = "Shop Front Photo *",
-                                subtitle = if (shopFrontPhotoUri != null) "Shop front photo uploaded" else "Clear photo of your shop entrance or stall",
-                                isUploaded = shopFrontPhotoUri != null,
+                                subtitle = if (shopFrontPhotoUri != null) {
+                                    "Shop front photo captured"
+                                } else {
+                                    "Take or upload a clear photo of your shop entrance"
+                                },
+                                photoUri = shopFrontPhotoUri,
                                 icon = Icons.Filled.Storefront,
+                                onCameraClick = { requestCameraFor(VerificationCameraTarget.SHOP_FRONT) },
                                 onUploadClick = {
                                     shopPhotoPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 },
-                                onSampleClick = { shopFrontPhotoUri = "sample_shop_front" },
-                                testTag = "upload_shop_front_button",
+                                cameraTestTag = "shop_front_camera_button",
+                                uploadTestTag = "upload_shop_front_button",
                             )
                         }
                     }
                 }
 
-                // STEP 2: NATIONAL ID
+                // STEP 2: NATIONAL ID + SCANNER
                 2 -> {
                     item {
                         StepSectionCard(
                             stepNumber = 2,
-                            title = "National ID Verification",
-                            subtitle = "Upload clear photos of your Ugandan National ID.",
+                            title = "National ID Scanner & Verification",
+                            subtitle = "Scan with camera or upload clear Front & Back photos of your Ugandan National ID. Entered details are cross-checked with the ID.",
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                MiniUploadTile(
+                                IdScanTile(
                                     label = "ID Front *",
-                                    isUploaded = idFrontUri != null,
+                                    photoUri = idFrontUri,
+                                    scanResult = idFrontScan,
+                                    onScanCameraClick = { requestCameraFor(VerificationCameraTarget.ID_FRONT) },
                                     onUploadClick = {
                                         idFrontPicker.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
                                     },
-                                    onSampleClick = { idFrontUri = "sample_id_front" },
                                     modifier = Modifier.weight(1f),
-                                    testTag = "upload_id_front_button",
+                                    cameraTestTag = "scan_id_front_camera",
+                                    uploadTestTag = "upload_id_front_button",
                                 )
-                                MiniUploadTile(
+                                IdScanTile(
                                     label = "ID Back *",
-                                    isUploaded = idBackUri != null,
+                                    photoUri = idBackUri,
+                                    scanResult = idBackScan,
+                                    onScanCameraClick = { requestCameraFor(VerificationCameraTarget.ID_BACK) },
                                     onUploadClick = {
                                         idBackPicker.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
                                     },
-                                    onSampleClick = { idBackUri = "sample_id_back" },
                                     modifier = Modifier.weight(1f),
-                                    testTag = "upload_id_back_button",
+                                    cameraTestTag = "scan_id_back_camera",
+                                    uploadTestTag = "upload_id_back_button",
                                 )
+                            }
+
+                            if (isScanningId) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = UgashopPeachSoft,
+                                    border = BorderStroke(1.dp, UgashopOrange.copy(alpha = 0.4f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = UgashopOrange,
+                                        )
+                                        Text(
+                                            text = "Scanning National ID text & verifying readability...",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = UgashopOrangeDark,
+                                        )
+                                    }
+                                }
+                            } else if (idFrontScan != null || idBackScan != null) {
+                                val frontStatus = idFrontScan?.scanStatusMessage
+                                val backStatus = idBackScan?.scanStatusMessage
+                                val readable = (idFrontScan?.looksReadable ?: true) && (idBackScan?.looksReadable ?: true)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (readable) LowestPriceBg else Color(0xFFFEE2E2),
+                                    border = BorderStroke(1.dp, if (readable) LowestPriceGreen.copy(alpha = 0.5f) else DangerRed),
+                                    modifier = Modifier.testTag("id_scanner_status_card"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (readable) Icons.Filled.DocumentScanner else Icons.Filled.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = if (readable) LowestPriceGreen else DangerRed,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            if (!frontStatus.isNullOrBlank()) {
+                                                Text(
+                                                    text = "Front: $frontStatus",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (readable) UgashopInk else DangerRed,
+                                                )
+                                            }
+                                            if (!backStatus.isNullOrBlank()) {
+                                                Text(
+                                                    text = "Back: $backStatus",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (readable) UgashopInk else DangerRed,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             OutlinedTextField(
                                 value = fullName,
                                 onValueChange = { fullName = it },
-                                label = { Text("Full Name (as on National ID) *") },
+                                label = { Text("Full Name (as printed on ID) *") },
                                 placeholder = { Text("e.g. MUGISHA BRIAN") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
@@ -727,8 +952,8 @@ fun SellerVerificationScreen(
 
                             OutlinedTextField(
                                 value = nin,
-                                onValueChange = { if (it.length <= 14) nin = it.uppercase() },
-                                label = { Text("NIN (14 characters) *") },
+                                onValueChange = { if (it.length <= 14) nin = it.uppercase().filter { ch -> ch.isLetterOrDigit() } },
+                                label = { Text("NIN (14 characters, CM/CF + birth year) *") },
                                 placeholder = { Text("CM92015108452K") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
@@ -742,8 +967,8 @@ fun SellerVerificationScreen(
                             OutlinedTextField(
                                 value = dateOfBirth,
                                 onValueChange = { dateOfBirth = it },
-                                label = { Text("Date of Birth *") },
-                                placeholder = { Text("DD/MM/YYYY (e.g. 14/05/1992)") },
+                                label = { Text("Date of Birth (DD/MM/YYYY) *") },
+                                placeholder = { Text("14/05/1992") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = fieldColors,
@@ -755,7 +980,7 @@ fun SellerVerificationScreen(
                     }
                 }
 
-                // STEP 3: PHONE VERIFICATION (MTN / AIRTEL + EXACT NAME MATCH + OTP)
+                // STEP 3: PHONE VERIFICATION (MTN / AIRTEL + PREFIX + EXACT NAME MATCH + AUTO-ADVANCE OTP)
                 3 -> {
                     item {
                         StepSectionCard(
@@ -763,7 +988,6 @@ fun SellerVerificationScreen(
                             title = "Phone & Mobile Money",
                             subtitle = "Payouts & buyer trust are linked to your Mobile Money number.",
                         ) {
-                            // Carrier Selector: MTN MoMo vs Airtel Money
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -779,14 +1003,23 @@ fun SellerVerificationScreen(
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .height(52.dp)
                                         .testTag("carrier_mtn"),
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        MtnMomoIcon(modifier = Modifier.size(28.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = "MTN MoMo",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                             color = Color(0xFF111827),
+                                            maxLines = 1,
                                         )
                                     }
                                 }
@@ -802,14 +1035,23 @@ fun SellerVerificationScreen(
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .height(52.dp)
                                         .testTag("carrier_airtel"),
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        AirtelMoneyIcon(modifier = Modifier.size(28.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = "Airtel Money",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                             color = Color(0xFFB91C1C),
+                                            maxLines = 1,
                                         )
                                     }
                                 }
@@ -818,7 +1060,7 @@ fun SellerVerificationScreen(
                             OutlinedTextField(
                                 value = phoneNumber,
                                 onValueChange = { input -> phoneNumber = input.filter { it.isDigit() }.take(10) },
-                                label = { Text("MTN / Airtel Number *") },
+                                label = { Text("${carrier.label} Number *") },
                                 prefix = {
                                     Text(
                                         text = "+256 ",
@@ -826,7 +1068,10 @@ fun SellerVerificationScreen(
                                         color = UgashopInk,
                                     )
                                 },
-                                placeholder = { Text("772 345 678") },
+                                placeholder = {
+                                    Text(if (carrier == MobileMoneyCarrier.MTN) "772 345 678" else "701 345 678")
+                                },
+                                isError = carrierPrefixError != null,
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                                 shape = RoundedCornerShape(12.dp),
@@ -835,6 +1080,14 @@ fun SellerVerificationScreen(
                                     .fillMaxWidth()
                                     .testTag("verify_momo_phone"),
                             )
+
+                            if (carrierPrefixError != null) {
+                                Text(
+                                    text = carrierPrefixError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = DangerRed,
+                                )
+                            }
 
                             OutlinedTextField(
                                 value = mobileMoneyName,
@@ -865,7 +1118,6 @@ fun SellerVerificationScreen(
                                     .testTag("verify_momo_name"),
                             )
 
-                            // Required Rule Banner
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (nameMismatchError) Color(0xFFFEE2E2) else UgashopPeachSoft,
@@ -912,7 +1164,6 @@ fun SellerVerificationScreen(
                                 }
                             }
 
-                            // Send OTP button + 4-digit OTP boxes
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -927,11 +1178,12 @@ fun SellerVerificationScreen(
                                     onClick = {
                                         otpSent = true
                                         stepError = null
+                                        runCatching { otpFocusRequesters[0].requestFocus() }
                                     },
                                     shape = RoundedCornerShape(50),
                                     colors = ButtonDefaults.buttonColors(containerColor = UgashopOrange),
                                     modifier = Modifier
-                                        .height(44.dp)
+                                        .height(48.dp)
                                         .testTag("send_otp_button"),
                                 ) {
                                     Text(
@@ -943,7 +1195,7 @@ fun SellerVerificationScreen(
 
                             if (otpSent) {
                                 Text(
-                                    text = "Demo OTP sent to +256 $phoneNumber (Use code: 4829)",
+                                    text = "OTP sent to +256 $phoneNumber (Code: 4829) — cursor advances automatically",
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                     color = LowestPriceGreen,
                                 )
@@ -956,9 +1208,41 @@ fun SellerVerificationScreen(
                                 for (i in 0 until 4) {
                                     OtpDigitBox(
                                         value = otpDigits[i],
-                                        onValueChange = { ch ->
-                                            val digit = ch.filter { it.isDigit() }.take(1)
-                                            otpDigits[i] = digit
+                                        focusRequester = otpFocusRequesters[i],
+                                        onValueChange = { rawInput ->
+                                            val digitsOnly = rawInput.filter { it.isDigit() }
+                                            when {
+                                                rawInput.isEmpty() -> {
+                                                    otpDigits[i] = ""
+                                                }
+                                                digitsOnly.length > 1 -> {
+                                                    val startIdx = if (digitsOnly.length >= 4) 0 else i
+                                                    digitsOnly.take(4 - startIdx).forEachIndexed { offset, ch ->
+                                                        otpDigits[startIdx + offset] = ch.toString()
+                                                    }
+                                                    val nextFocus = (startIdx + digitsOnly.length).coerceAtMost(3)
+                                                    runCatching { otpFocusRequesters[nextFocus].requestFocus() }
+                                                }
+                                                digitsOnly.length == 1 -> {
+                                                    val digit = digitsOnly
+                                                    if (otpDigits[i].isNotEmpty() && i < 3) {
+                                                        // If user kept typing into a filled box, replace with new char and advance
+                                                        val typedChar = digitsOnly
+                                                        otpDigits[i] = typedChar
+                                                    } else {
+                                                        otpDigits[i] = digit
+                                                    }
+                                                    if (i < 3) {
+                                                        runCatching { otpFocusRequesters[i + 1].requestFocus() }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onBackspaceWhenEmpty = {
+                                            if (i > 0) {
+                                                otpDigits[i - 1] = ""
+                                                runCatching { otpFocusRequesters[i - 1].requestFocus() }
+                                            }
                                         },
                                         modifier = Modifier.testTag("otp_box_$i"),
                                     )
@@ -968,13 +1252,13 @@ fun SellerVerificationScreen(
                     }
                 }
 
-                // STEP 4: SELFIE & FINAL REVIEW
+                // STEP 4: SELFIE & INSTANT VERIFICATION
                 else -> {
                     item {
                         StepSectionCard(
                             stepNumber = 4,
-                            title = "Selfie Verification",
-                            subtitle = "Take or upload a clear selfie so we can match your face to your National ID.",
+                            title = "Seller Face Verification",
+                            subtitle = "Take a selfie with your camera or upload a clear photo. Your face photo will appear on your verified Ugashop seller profile.",
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
@@ -994,7 +1278,7 @@ fun SellerVerificationScreen(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(110.dp)
+                                            .size(116.dp)
                                             .clip(CircleShape)
                                             .background(Color.White)
                                             .border(
@@ -1004,19 +1288,31 @@ fun SellerVerificationScreen(
                                             ),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(
-                                            imageVector = if (selfieUri != null) Icons.Filled.CheckCircle else Icons.Filled.Face,
-                                            contentDescription = "Selfie Placeholder",
-                                            tint = if (selfieUri != null) LowestPriceGreen else UgashopOrange,
-                                            modifier = Modifier.size(56.dp),
-                                        )
+                                        if (selfieUri != null) {
+                                            AsyncImage(
+                                                model = selfieUri,
+                                                contentDescription = "Captured seller face",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(CircleShape)
+                                                    .testTag("verification_selfie_preview"),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.Face,
+                                                contentDescription = "Selfie placeholder",
+                                                tint = UgashopOrange,
+                                                modifier = Modifier.size(56.dp),
+                                            )
+                                        }
                                     }
 
                                     Text(
                                         text = if (selfieUri != null) {
-                                            "Selfie captured & ready for review"
+                                            "Seller photo ready! It will appear on your profile & shop."
                                         } else {
-                                            "Center your face in good lighting"
+                                            "Take a selfie with your camera or upload a clear face photo"
                                         },
                                         style = MaterialTheme.typography.titleSmall,
                                         color = UgashopInk,
@@ -1024,40 +1320,44 @@ fun SellerVerificationScreen(
                                     )
 
                                     Row(
+                                        modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         Button(
+                                            onClick = { requestCameraFor(VerificationCameraTarget.SELFIE) },
+                                            shape = RoundedCornerShape(50),
+                                            colors = ButtonDefaults.buttonColors(containerColor = UgashopOrange),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("take_selfie_camera_button"),
+                                        ) {
+                                            Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Take Selfie", maxLines = 1)
+                                        }
+
+                                        OutlinedButton(
                                             onClick = {
                                                 selfiePicker.launch(
                                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                                 )
                                             },
                                             shape = RoundedCornerShape(50),
-                                            colors = ButtonDefaults.buttonColors(containerColor = UgashopOrange),
+                                            border = BorderStroke(1.2.dp, UgashopOrange),
                                             modifier = Modifier
+                                                .weight(1f)
                                                 .height(48.dp)
                                                 .testTag("upload_selfie_button"),
                                         ) {
-                                            Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Filled.Upload, contentDescription = null, tint = UgashopOrange, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Upload Selfie")
-                                        }
-
-                                        OutlinedButton(
-                                            onClick = { selfieUri = "sample_selfie_verified" },
-                                            shape = RoundedCornerShape(50),
-                                            border = BorderStroke(1.dp, UgashopOrange),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("sample_selfie_button"),
-                                        ) {
-                                            Text("Demo Selfie", color = UgashopOrange)
+                                            Text("Upload", color = UgashopOrange, maxLines = 1)
                                         }
                                     }
                                 }
                             }
 
-                            // Application Summary before final submit
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = UgashopSurfaceVariant,
@@ -1068,7 +1368,7 @@ fun SellerVerificationScreen(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = "Review Summary",
+                                        text = "Verification Summary",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = UgashopInk,
                                     )
@@ -1088,6 +1388,7 @@ fun SellerVerificationScreen(
                         shape = RoundedCornerShape(12.dp),
                         color = Color(0xFFFEE2E2),
                         border = BorderStroke(1.dp, DangerRed),
+                        modifier = Modifier.testTag("verification_error_banner"),
                     ) {
                         Row(
                             modifier = Modifier
@@ -1112,7 +1413,6 @@ fun SellerVerificationScreen(
                 }
             }
 
-            // Next / Submit for Review & Back buttons
             item {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -1126,7 +1426,7 @@ fun SellerVerificationScreen(
                                         shopName.isBlank() -> stepError = "Please enter your shop name."
                                         town.isBlank() -> stepError = "Please enter your town or trading centre."
                                         streetAddress.isBlank() -> stepError = "Please enter your street or building address."
-                                        shopFrontPhotoUri == null -> stepError = "Please upload your shop front photo (or tap Sample)."
+                                        shopFrontPhotoUri == null -> stepError = "Please take or upload your shop front photo."
                                         else -> {
                                             stepError = null
                                             currentStep = 2
@@ -1134,22 +1434,27 @@ fun SellerVerificationScreen(
                                     }
                                 }
                                 2 -> {
-                                    when {
-                                        idFrontUri == null || idBackUri == null ->
-                                            stepError = "Please upload both Front and Back photos of your National ID."
-                                        fullName.isBlank() -> stepError = "Please enter your full name as shown on your National ID."
-                                        nin.length < 8 -> stepError = "Please enter a valid Ugandan NIN."
-                                        dateOfBirth.isBlank() -> stepError = "Please enter your date of birth."
-                                        else -> {
-                                            stepError = null
-                                            currentStep = 3
-                                        }
+                                    val idCheck = NationalIdScanner.validateUgandanNationalId(
+                                        fullName = fullName,
+                                        nin = nin,
+                                        dob = dateOfBirth,
+                                        idFrontScan = idFrontScan,
+                                        idBackScan = idBackScan,
+                                        hasFrontImage = idFrontUri != null,
+                                        hasBackImage = idBackUri != null,
+                                    )
+                                    if (!idCheck.isValid) {
+                                        stepError = idCheck.errors.firstOrNull()
+                                    } else {
+                                        stepError = null
+                                        currentStep = 3
                                     }
                                 }
                                 3 -> {
                                     val otpEntered = otpDigits.joinToString("")
+                                    val carrierErr = NationalIdScanner.validateMobileMoneyCarrier(carrier, phoneNumber)
                                     when {
-                                        phoneNumber.length < 9 -> stepError = "Please enter a valid MTN or Airtel number."
+                                        carrierErr != null -> stepError = carrierErr
                                         mobileMoneyName.isBlank() -> stepError = "Please enter your registered Mobile Money name."
                                         !namesMatch -> stepError = "Mobile Money name must match National ID name exactly."
                                         otpEntered.length < 4 -> stepError = "Please tap Send OTP and enter the 4-digit OTP code."
@@ -1160,34 +1465,47 @@ fun SellerVerificationScreen(
                                     }
                                 }
                                 4 -> {
-                                    if (selfieUri == null) {
-                                        stepError = "Please upload or capture your verification selfie."
-                                    } else if (!namesMatch) {
-                                        stepError = "Mobile Money name must match National ID name exactly."
-                                    } else {
-                                        stepError = null
-                                        onSubmitForReview(
-                                            SellerApplication(
-                                                id = "app_user_current",
-                                                shopName = shopName.trim(),
-                                                district = district,
-                                                town = town.trim(),
-                                                streetAddress = streetAddress.trim(),
-                                                gpsPinLabel = gpsPinLabel,
-                                                shopFrontPhotoUri = shopFrontPhotoUri,
-                                                idFrontPhotoUri = idFrontUri,
-                                                idBackPhotoUri = idBackUri,
-                                                nationalIdFullName = fullName.trim().uppercase(),
-                                                nin = nin.trim().uppercase(),
-                                                dateOfBirth = dateOfBirth.trim(),
-                                                carrier = carrier,
-                                                phoneNumber = phoneNumber.trim(),
-                                                mobileMoneyName = mobileMoneyName.trim(),
-                                                selfiePhotoUri = selfieUri,
-                                                status = SellerVerificationStatus.PENDING_REVIEW,
-                                                isCurrentUser = true,
+                                    val carrierErr = NationalIdScanner.validateMobileMoneyCarrier(carrier, phoneNumber)
+                                    val idCheck = NationalIdScanner.validateUgandanNationalId(
+                                        fullName = fullName,
+                                        nin = nin,
+                                        dob = dateOfBirth,
+                                        idFrontScan = idFrontScan,
+                                        idBackScan = idBackScan,
+                                        hasFrontImage = idFrontUri != null,
+                                        hasBackImage = idBackUri != null,
+                                    )
+                                    when {
+                                        selfieUri == null -> stepError = "Please take a selfie or upload your verification face photo."
+                                        !idCheck.isValid -> stepError = idCheck.errors.firstOrNull()
+                                        carrierErr != null -> stepError = carrierErr
+                                        !namesMatch -> stepError = "Mobile Money name must match National ID name exactly."
+                                        else -> {
+                                            stepError = null
+                                            onSubmitForReview(
+                                                SellerApplication(
+                                                    id = "app_user_current",
+                                                    shopName = shopName.trim(),
+                                                    district = district,
+                                                    town = town.trim(),
+                                                    streetAddress = streetAddress.trim(),
+                                                    gpsPinLabel = gpsPinLabel,
+                                                    shopFrontPhotoUri = shopFrontPhotoUri,
+                                                    idFrontPhotoUri = idFrontUri,
+                                                    idBackPhotoUri = idBackUri,
+                                                    nationalIdFullName = fullName.trim().uppercase(),
+                                                    nin = nin.trim().uppercase(),
+                                                    dateOfBirth = dateOfBirth.trim(),
+                                                    carrier = carrier,
+                                                    phoneNumber = phoneNumber.trim(),
+                                                    mobileMoneyName = mobileMoneyName.trim(),
+                                                    selfiePhotoUri = selfieUri,
+                                                    status = SellerVerificationStatus.APPROVED,
+                                                    submittedAtLabel = "Verified",
+                                                    isCurrentUser = true,
+                                                )
                                             )
-                                        )
+                                        }
                                     }
                                 }
                             }
@@ -1204,7 +1522,7 @@ fun SellerVerificationScreen(
                         ),
                     ) {
                         Text(
-                            text = if (currentStep < 4) "Next" else "Submit for Review",
+                            text = if (currentStep < 4) "Next" else "Verify & Activate Seller Account",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color.White,
                         )
@@ -1251,142 +1569,11 @@ fun SellerVerificationScreen(
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = "Your information is encrypted and secure.",
+                            text = "Your ID information is scanned and verified securely on device.",
                             style = MaterialTheme.typography.bodySmall,
                             color = UgashopMuted,
                         )
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun PendingReviewScreen(
-    application: SellerApplication?,
-    onGoHome: () -> Unit,
-    onOpenAdminReview: () -> Unit,
-) {
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(UgashopCreamBg)
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .testTag("pending_review_screen"),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 120.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item {
-            Spacer(modifier = Modifier.height(12.dp))
-            Box(
-                modifier = Modifier
-                    .size(104.dp)
-                    .clip(CircleShape)
-                    .background(UgashopPeach),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Schedule,
-                    contentDescription = "Pending Review",
-                    tint = UgashopOrange,
-                    modifier = Modifier.size(54.dp),
-                )
-            }
-        }
-
-        item {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = UgashopPeach,
-                ) {
-                    Text(
-                        text = "Pending Review",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                        color = UgashopOrangeDark,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
-                    )
-                }
-
-                Text(
-                    text = "Verification Under Review",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = UgashopInk,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = "Thanks for submitting your Uganda seller details. Our team is checking your Shop Location, National ID, Mobile Money match, and Selfie. Posting products is locked until your seller account is approved.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = UgashopMuted,
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
-
-        if (application != null) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = UgashopSurface,
-                    border = BorderStroke(1.dp, UgashopBorder),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "Submitted Application",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = UgashopInk,
-                        )
-                        SummaryLine("Shop Name", application.shopName)
-                        SummaryLine("Location", "${application.town}, ${application.district}")
-                        SummaryLine("ID Name", application.nationalIdFullName)
-                        SummaryLine("Mobile Money", "${application.carrier.label} • +256 ${application.phoneNumber}")
-                    }
-                }
-            }
-        }
-
-        item {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    onClick = onGoHome,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                    shape = RoundedCornerShape(50),
-                    colors = ButtonDefaults.buttonColors(containerColor = UgashopOrange),
-                ) {
-                    Text("Browse Ugashop Deals")
-                }
-
-                OutlinedButton(
-                    onClick = onOpenAdminReview,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("pending_open_admin_button"),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, UgashopOrange),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AdminPanelSettings,
-                        contentDescription = null,
-                        tint = UgashopOrange,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Open Admin Review List", color = UgashopOrange)
                 }
             }
         }
@@ -1425,7 +1612,7 @@ fun SellerVerificationGateScreen(
         Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = if (status == SellerVerificationStatus.REJECTED) {
-                "Seller Application Rejected"
+                "Seller Verification Required"
             } else {
                 "Verify to Start Selling"
             },
@@ -1435,11 +1622,7 @@ fun SellerVerificationGateScreen(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = if (status == SellerVerificationStatus.REJECTED) {
-                "Your previous application was rejected. Update your shop location, National ID, or Mobile Money match and resubmit."
-            } else {
-                "To keep Ugashop safe for buyers across Uganda, sellers must verify their Shop Location, National ID, Mobile Money, and Selfie before posting items."
-            },
+            text = "Verify your Shop Location, National ID (scanned & matched), Mobile Money name, and Seller Selfie to activate selling immediately.",
             style = MaterialTheme.typography.bodyMedium,
             color = UgashopMuted,
             textAlign = TextAlign.Center,
@@ -1455,7 +1638,7 @@ fun SellerVerificationGateScreen(
             colors = ButtonDefaults.buttonColors(containerColor = UgashopOrange),
         ) {
             Text(
-                text = if (status == SellerVerificationStatus.REJECTED) "Re-apply for Verification" else "Become a Seller",
+                text = "Become a Verified Seller",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
             )
         }
@@ -1523,12 +1706,14 @@ private fun StepSectionCard(
 private fun UploadBoxCard(
     title: String,
     subtitle: String,
-    isUploaded: Boolean,
+    photoUri: String?,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onCameraClick: () -> Unit,
     onUploadClick: () -> Unit,
-    onSampleClick: () -> Unit,
-    testTag: String,
+    cameraTestTag: String,
+    uploadTestTag: String,
 ) {
+    val isUploaded = photoUri != null
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (isUploaded) LowestPriceBg else UgashopPeachSoft,
@@ -1537,64 +1722,82 @@ private fun UploadBoxCard(
             if (isUploaded) LowestPriceGreen else UgashopOrange.copy(alpha = 0.4f),
         ),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = if (isUploaded) Icons.Filled.CheckCircle else icon,
-                    contentDescription = null,
-                    tint = if (isUploaded) LowestPriceGreen else UgashopOrange,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = UgashopInk,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isUploaded) LowestPriceGreen else UgashopMuted,
-                )
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Surface(
-                    onClick = onUploadClick,
-                    shape = RoundedCornerShape(50),
-                    color = UgashopOrange,
-                    modifier = Modifier.testTag(testTag),
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Filled.Upload, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Upload", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                    if (photoUri != null) {
+                        AsyncImage(
+                            model = photoUri,
+                            contentDescription = title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = UgashopOrange,
+                            modifier = Modifier.size(24.dp),
+                        )
                     }
                 }
-                if (!isUploaded) {
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Use sample",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = UgashopOrange,
-                        modifier = Modifier
-                            .padding(top = 4.dp)
-                            .clickable(onClick = onSampleClick),
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = UgashopInk,
                     )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isUploaded) LowestPriceGreen else UgashopMuted,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onCameraClick,
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(containerColor = UgashopOrange),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag(cameraTestTag),
+                ) {
+                    Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Camera", style = MaterialTheme.typography.labelLarge)
+                }
+                OutlinedButton(
+                    onClick = onUploadClick,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, UgashopOrange),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag(uploadTestTag),
+                ) {
+                    Icon(Icons.Filled.Upload, contentDescription = null, tint = UgashopOrange, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Upload", style = MaterialTheme.typography.labelLarge, color = UgashopOrange)
                 }
             }
         }
@@ -1602,64 +1805,109 @@ private fun UploadBoxCard(
 }
 
 @Composable
-private fun MiniUploadTile(
+private fun IdScanTile(
     label: String,
-    isUploaded: Boolean,
+    photoUri: String?,
+    scanResult: IdScanResult?,
+    onScanCameraClick: () -> Unit,
     onUploadClick: () -> Unit,
-    onSampleClick: () -> Unit,
     modifier: Modifier = Modifier,
-    testTag: String,
+    cameraTestTag: String,
+    uploadTestTag: String,
 ) {
+    val isUploaded = photoUri != null
+    val readable = scanResult?.looksReadable ?: true
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (isUploaded) LowestPriceBg else UgashopPeachSoft,
+        color = when {
+            isUploaded && !readable -> Color(0xFFFEE2E2)
+            isUploaded -> LowestPriceBg
+            else -> UgashopPeachSoft
+        },
         border = BorderStroke(
             1.dp,
-            if (isUploaded) LowestPriceGreen else UgashopOrange.copy(alpha = 0.45f),
+            when {
+                isUploaded && !readable -> DangerRed
+                isUploaded -> LowestPriceGreen
+                else -> UgashopOrange.copy(alpha = 0.45f)
+            },
         ),
         modifier = modifier,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = if (isUploaded) Icons.Filled.CheckCircle else Icons.Filled.Badge,
-                contentDescription = null,
-                tint = if (isUploaded) LowestPriceGreen else UgashopOrange,
-                modifier = Modifier.size(28.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (photoUri != null) {
+                    AsyncImage(
+                        model = photoUri,
+                        contentDescription = label,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Badge,
+                        contentDescription = null,
+                        tint = UgashopOrange,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
                 color = UgashopInk,
             )
             Button(
-                onClick = onUploadClick,
+                onClick = onScanCameraClick,
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isUploaded) LowestPriceGreen else UgashopOrange,
+                    containerColor = if (isUploaded && readable) LowestPriceGreen else UgashopOrange,
                 ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier
-                    .height(38.dp)
-                    .testTag(testTag),
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag(cameraTestTag),
             ) {
+                Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = if (isUploaded) "Uploaded" else "Upload",
+                    text = if (isUploaded) "Re-scan" else "Scan ID",
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White,
+                    maxLines = 1,
                 )
             }
-            if (!isUploaded) {
+            OutlinedButton(
+                onClick = onUploadClick,
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, UgashopOrange),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag(uploadTestTag),
+            ) {
+                Icon(Icons.Filled.Upload, contentDescription = null, tint = UgashopOrange, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "Tap for sample ID",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "Upload",
+                    style = MaterialTheme.typography.labelMedium,
                     color = UgashopOrange,
-                    modifier = Modifier.clickable(onClick = onSampleClick),
+                    maxLines = 1,
                 )
             }
         }
@@ -1669,7 +1917,9 @@ private fun MiniUploadTile(
 @Composable
 private fun OtpDigitBox(
     value: String,
+    focusRequester: FocusRequester,
     onValueChange: (String) -> Unit,
+    onBackspaceWhenEmpty: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -1689,7 +1939,20 @@ private fun OtpDigitBox(
                     textAlign = TextAlign.Center,
                     color = UgashopInk,
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            event.key == Key.Backspace &&
+                            value.isEmpty()
+                        ) {
+                            onBackspaceWhenEmpty()
+                            true
+                        } else {
+                            false
+                        }
+                    },
                 decorationBox = { inner ->
                     Box(contentAlignment = Alignment.Center) {
                         if (value.isEmpty()) {

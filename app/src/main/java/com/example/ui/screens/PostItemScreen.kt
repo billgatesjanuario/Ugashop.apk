@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,12 +34,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
@@ -59,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -74,6 +78,10 @@ import androidx.compose.ui.unit.sp
 import com.example.data.UgandaMockData
 import com.example.model.UserProfile
 import com.example.ui.components.ProductPhoto
+import com.example.util.CameraCaptureHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.theme.LowestPriceBg
 import com.example.ui.theme.LowestPriceGreen
 import com.example.ui.theme.UgashopBorder
@@ -121,19 +129,68 @@ fun PostItemScreen(
     var description by remember { mutableStateOf("") }
     var shopName by remember(userProfile.shopName) { mutableStateOf(userProfile.shopName) }
     var whatsappNumber by remember(userProfile.whatsappNumber) { mutableStateOf(userProfile.whatsappNumber) }
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var allowDelivery by remember { mutableStateOf(true) }
     val selectedPhotos = remember { mutableStateListOf<String>() }
-    var showSamplePhotoBar by remember { mutableStateOf(false) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(4),
     ) { uris ->
-        uris.forEach { uri ->
-            val str = uri.toString()
-            if (selectedPhotos.size < 4 && !selectedPhotos.contains(str)) {
-                selectedPhotos.add(str)
+        coroutineScope.launch {
+            uris.forEach { uri ->
+                if (selectedPhotos.size < 4) {
+                    val savedPath = withContext(Dispatchers.IO) {
+                        CameraCaptureHelper.persistImageUri(context, uri, "product")
+                    }
+                    if (!selectedPhotos.contains(savedPath)) {
+                        selectedPhotos.add(savedPath)
+                    }
+                }
             }
+        }
+    }
+
+    val cameraCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null && selectedPhotos.size < 4) {
+            coroutineScope.launch {
+                val savedPath = withContext(Dispatchers.IO) {
+                    CameraCaptureHelper.persistImageUri(context, uri, "product_cam")
+                }
+                if (!selectedPhotos.contains(savedPath)) {
+                    selectedPhotos.add(savedPath)
+                }
+            }
+        }
+    }
+
+    fun launchCameraCapture() {
+        if (selectedPhotos.size >= 4) {
+            errorMessage = "Maximum of 4 product photos reached."
+            return
+        }
+        val outputUri = CameraCaptureHelper.createCameraOutputUri(context, "item")
+        if (outputUri == null) {
+            errorMessage = "Could not open camera storage. Try uploading from gallery."
+            return
+        }
+        pendingCameraUri = outputUri
+        cameraCaptureLauncher.launch(outputUri)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            errorMessage = "Camera permission is required to take product photos, or tap Upload instead."
         }
     }
 
@@ -218,35 +275,56 @@ fun PostItemScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Add Photos",
+                            text = "Product Photos (Camera or Upload)",
                             style = MaterialTheme.typography.titleSmall,
                             color = UgashopInk,
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "Use sample",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = UgashopOrange,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { showSamplePhotoBar = !showSamplePhotoBar }
-                                    .padding(horizontal = 6.dp, vertical = 3.dp)
-                                    .testTag("toggle_sample_photos"),
-                            )
-                            Text(
-                                text = "${selectedPhotos.size}/4",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = UgashopMuted,
-                            )
-                        }
+                        Text(
+                            text = "${selectedPhotos.size}/4",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = UgashopMuted,
+                        )
                     }
 
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        item {
+                            Surface(
+                                onClick = {
+                                    if (CameraCaptureHelper.hasCameraPermission(context)) {
+                                        launchCameraCapture()
+                                    } else {
+                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = UgashopOrange,
+                                modifier = Modifier
+                                    .size(88.dp)
+                                    .testTag("post_camera_photo_button"),
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CameraAlt,
+                                        contentDescription = "Take photo with camera",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Camera",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
+
                         item {
                             Surface(
                                 onClick = {
@@ -268,14 +346,14 @@ fun PostItemScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.AddPhotoAlternate,
-                                        contentDescription = "Add Photos",
+                                        contentDescription = "Upload photos from device",
                                         tint = UgashopOrange,
                                         modifier = Modifier.size(26.dp),
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Add Photos",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = "Upload",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = UgashopOrange,
                                     )
                                 }
@@ -311,41 +389,6 @@ fun PostItemScreen(
                                             contentDescription = "Remove photo",
                                             tint = Color.White,
                                             modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (showSamplePhotoBar) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(UgandaMockData.samplePhotoChoices) { (label, url) ->
-                                Surface(
-                                    onClick = {
-                                        if (selectedPhotos.size < 4 && !selectedPhotos.contains(url)) {
-                                            selectedPhotos.add(url)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(50),
-                                    color = UgashopSurface,
-                                    border = BorderStroke(1.dp, UgashopBorder),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.PhotoLibrary,
-                                            contentDescription = null,
-                                            tint = UgashopOrange,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = UgashopInk,
                                         )
                                     }
                                 }
